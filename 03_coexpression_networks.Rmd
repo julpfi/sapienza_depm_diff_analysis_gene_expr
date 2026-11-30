@@ -94,7 +94,7 @@ network_summary <- function(g) {
     edges = ecount(g),
     density = round(edge_density(g), 4),
     mean_degree = round(mean(k), 2),
-    isolated = sum(k == 0),                           # counts isolated nodes
+    isolated = sum(k == 0)/vcount(g),                 # counts isolated nodes
     components = sum(components(g)$csize > 1),        # ignores isolated nodes
     lcc_fraction = round(max(components(g)$csize) / vcount(g), 4)
   )
@@ -313,7 +313,7 @@ z_cutoff <- 4
 
 c(cancer = extreme_share(expr_cancer, z_cutoff), 
   normal = extreme_share(expr_normal, z_cutoff),
-  expected = 1 - (1 - 2*pnorm(z_cutoff, lower.tail = FALSE))^ncol(expr_cancer))
+  "comparison with normal" = 1 - (1 - 2*pnorm(z_cutoff, lower.tail = FALSE))^ncol(expr_cancer))
 # Also tested 3SD +/- 
 ```
 
@@ -321,8 +321,7 @@ The plot shows the edges retained by Pearson and Spearman correlation as a co-ex
 
 In cancer, most edges are shared, with a moderate number of Pearson-only edges at positive correlations. In normal tissue, Pearson additionally retains many edges at both positive and negative correlations. Spearman-only edges are rare in both conditions.
 
-Pearson-only edges are DEG pairs whose strong Pearson correlation is not reflected in the ranks of the samples. This suggests that the correlation is driven by a few samples with extreme values rather than by a consistent relationship across all samples. 
-Extreme samples are indeed common among the DEGs. 9% of DEGs in cancer and 14% in normal tissue have at least one sample more than 4 standard deviations from the gene's mean, compared with about 0.3% expected for normally distributed values. The higher share in normal tissue is consistent with the larger number of Pearson-only edges there.
+Pearson-only edges are DEG pairs whose strong Pearson correlation is not reflected in the ranks of the samples, indicating that the linear fit is driven by a few samples with extreme values rather than a consistent relationship across all samples. Extreme values are indeed common among the DEGs: 9.1% of DEGs in cancer and 14.1% in normal tissue have at least one sample more than 4 standard deviations from the gene's mean, compared with only ~0.3% in a theoretical normal distribution of the same size. This confirms that many genes still exhibit heavy-tailed distributions with strong outliers even after VST normalization—especially in normal tissue, which aligns with the larger number of Pearson-only edges observed there. Because Pearson correlation is sensitive to such outliers, Spearman rank correlation provides a more reliable co-expression measure.
 
 Circled are the pairs with the largest Pearson–Spearman difference shown in the previous figure (PPP1R3A–LRTM1 in cancer, AC069228.1–AL021395.1 in normal tissue).
 
@@ -441,7 +440,7 @@ network_overview <- function(g) {
     mean_degree = round(mean(k), 1),
     median_degree = median(k),
     max_degree = max(k),
-    isolated = sum(k == 0),
+    isolated = round(sum(k == 0) / vcount(g), 3),
     lcc_fraction = round(max(components(g)$csize) / vcount(g), 3),
     clustering = round(transitivity(g, type = "global"), 3),
     path_length = round(mean_distance(g), 2)      # connected pairs only
@@ -492,6 +491,7 @@ check_scale_free <- function(g) {
 rbind(cancer = check_scale_free(g_cancer), 
       normal = check_scale_free(g_normal))
 ```
+
 
 Neither network is scale-free. 
 
