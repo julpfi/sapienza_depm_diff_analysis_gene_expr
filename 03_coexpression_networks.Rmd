@@ -200,13 +200,13 @@ rbind(
 )
 ```
 
-Overall, the Pearson and Spearman correlations agree strongly across all DEG pairs. For each DEG pair, both measures give a correlation value between −1 and 1. We quantify the agreement between both the two correlation types by the Pearson correlation between the two sets of values, which measures how closely the points follow their least-squares fit. It is high in both conditions (0.947 in cancer and 0.934 in normal tissue). In addition, the mean absolute difference between the Pearson and Spearman value of a pair is small (0.053 and 0.095).
+Across all DEG pairs, Pearson and Spearman correlations show strong overall agreement (Pearson correlation of 0.947 in cancer and 0.934 in normal tissue; mean absolute difference of 0.053 and 0.095), indicating that most gene pairs follow similar general trends across samples.
 
-However, the choice of co-expression measure matters for the resulting networks, where edges are determined by strong co-expression ($|\rho| \ge 0.5$). Here, the two measures give different results. 
-In cancer, Pearson yields about 10% more edges than Spearman (6,178 vs 5,617) and the two networks share 64% of their edges quantified by their Jaccard index. 
-In normal tissue, the difference is much larger. Pearson yields 72% more edges (24,803 vs 14,413) and the edge overlap drops to 44%.
+However, because network edges are defined by strong co-expression ($|\rho| \ge 0.5$), even moderate shifts in the upper tail or a few extreme values can change which links are retained. In cancer, Pearson produces about 10% more edges than Spearman (6,178 vs. 5,617) with a 64% edge Jaccard overlap, whereas in normal tissue Pearson yields 72% more edges (24,803 vs. 14,413) and edge overlap drops to 44%.
 
-The resulting hubs also differ between the two measures, with a hub overlap of 75% in cancer. In normal tissue, the difference is much larger, with an overlap of only 37%.
+Hub selection shifts accordingly: hub Jaccard overlap is 75% in cancer but only 37% in normal tissue.
+
+Because normal tissue shows a larger discrepancy between the two correlation measures, relying on linear correlation risks including edges and hubs driven by extreme sample values rather than consistent rank co-expression.
 
 ```{r DEG_pair_largest_pearson_spearman_diff}
 # Gene pair where Pearson and Spearman differ most (signed values: direction counts too)
@@ -452,10 +452,11 @@ t(rbind(cancer = network_overview(g_cancer),
         normal = network_overview(g_normal)))
 ```
 
-Both networks contain the same 552 DEGs as nodes, but the normal network has about 2.6 times as many edges as the cancer network (14,413 vs 5,617). Accordingly, the mean degree is higher in normal tissue (52.2 vs 20.4), and fewer genes are isolated (24 vs 50). Thus, more gene pairs are strongly co-expressed in normal tissue than in cancer. 
+Although both networks are built on the same 552 DEGs at $\vert{}\rho\vert{} \ge 0.5$, the normal network has roughly 2.6 times as many edges as the cancer network (14,413 vs. 5,617), a higher mean degree (52.2 vs. 20.4), and fewer isolated genes (24 vs. 50). This indicates a substantial reduction in strong pairwise co-expression among DEGs in cancer relative to normal tissue. 
 
-Both networks are largely connected (90% of the genes in the largest component in cancer, 95% in normal tissue) and show a relatively high clustering coefficient (0.58 and 0.51), which is compared against a random null model below. 
+Despite this lower overall connectivity in cancer, both networks remain largely integrated rather than broken into disconnected islands (90% of genes in the largest connected component in cancer vs. 95% in normal tissue) and exhibit high global clustering (0.58 and 0.51).
 
+Together, these metrics suggest that while cancer lowers the volume of strong co-expression links, local clustered relationships and a single main network backbone are preserved.
 
 
 ## Degree Distribution and Scale-free Check
@@ -517,11 +518,9 @@ p_degree
 save_plot(p_degree, "task3_degree_distribution", width = 8, height = 4)
 ```
 
-The plot shows the degree distribution $P(k)$ of both networks on a log-log scale with a fitted straight line. For a scale-free network, the points would lie on this line.
+Plotting $P(k)$ against degree $k$ on a log-log scale shows clear departures from a straight power-law line in both conditions. In cancer, the points roughly track the fitted line at low degrees ($k \le 10$) before scattering at higher degrees, whereas in normal tissue the distribution is much flatter across a broad middle range ($k \approx 10$ to $170$) with few low-degree genes.
 
-In cancer, the points roughly follow the line for low degrees ($k \le 10$), but scatter around it for higher degrees. In normal tissue, the distribution is considerably flatter. Only a few genes have a low degree, and many genes have degrees between 10 and about 170, so the points barely follow the line. 
-In both networks, most high degree values are reached by only one or two genes, which forms the horizontal rows of points at the bottom of the plot. Instead of a few extremely connected hubs, both networks contain many genes with moderately high degree. 
-The plot thus supports the conclusion that neither network is scale-free.
+In both networks, horizontal rows of points near the bottom reflect high degree values reached by only one or two genes. Rather than organizing around a few extreme power-law hubs, both co-expression networks contain many genes with moderately high connectivity—reinforcing that strict scale-freeness is not the right model for these thresholded DEG graphs. 
 
 
 ## Comparison with a Random Network
@@ -621,8 +620,7 @@ save_plot(p_degree_ecdf, "task3_degree_ecdf", width = 7, height = 4)
 ```
 
 The plot shows, for each degree $k$, the share of genes with at most this degree. The dashed lines mark the hub cutoff (top 5%) of each network. 
-The cancer ECDF rises more steeply. Half of the genes have a degree of about 12 or less and the hub cutoff lies at about 72. In normal tissue, the ECDF curve rises much more gradually (median degree about 45), and the cutoff lies at about 140. As the normal network is denser, a gene needs about twice as many connections to count as a hub there.
-
+The cancer ECDF rises more steeply. Half of the genes have a degree of about 12 or less and the hub cutoff lies at about 72. In normal tissue, the ECDF curve rises much more gradually (median degree 44), and the cutoff lies at about 140. As the normal network is denser, a gene needs about twice as many connections to count as a hub there.
 
 
 ## Compare Hub Sets
@@ -657,8 +655,11 @@ hub_table
 table(hub_table$hub_type, hub_table$status)
 ```
 
-The two networks share no hubs. All 27 cancer hubs and all 28 normal hubs are selective for their condition. 
-All cancer-only hubs are down-regulated in cancer, while the normal-only hubs are mostly up-regulated (19/28). 
+The two networks share no top-5% hubs at all: all 27 cancer hubs and all 28 normal hubs are exclusive to their respective condition.
+
+This complete turnover indicates that hub prominence among DEGs is state-dependent rather than anchored by a fixed set of master genes across cancer and normal tissue, reflecting state-specific transcriptional rewiring in prostate cancer.
+
+Notably, all 27 cancer-only hubs are down-regulated in cancer, whereas most normal-only hubs (19 of 28) are up-regulated in cancer. Rather than up-regulated genes automatically becoming the main hubs in cancer, high connectivity in the sparser cancer network occurs among down-regulated DEGs, while many up-regulated DEGs lose top-hub standing, establishing the baseline condition hub sets (`hubs_cancer` and `hubs_normal`) that will be compared against the differential co-expression network in Task 4.
 
 
 ## Degree Change Between Conditions
@@ -707,18 +708,68 @@ hub_degree_ranges
 ```
 
 
-Each point is a DEG mapped by its degree in the normal and cancer network. 
-Cancer-only hubs (degree 72–98 in cancer) cover a wide range of degrees in normal tissue, from isolated genes up to 137 connections, just below the normal hub cutoff of 140. 
-Normal-only hubs (degree 140–174 in normal) mostly have few connections in cancer (degree 0–53).
+Plotting each DEG by its degree in normal tissue versus cancer shows that connectivity is reorganized across conditions rather than uniformly scaled down.
 
-Overall, a gene's degree in one network says little about its degree in the other. The co-expression structure is rearranged between the conditions rather than generally denser or sparser.
+Normal-only hubs (degree 140–174 in normal tissue) typically drop to low connectivity in cancer (0–53), pointing to a loss of coordinated co-expression partners in the tumor state.
 
-# TODO LITERATURE BACKGROUND ON CANCER HUBS/HIGHLY CONNECTED GENES
+Conversely, cancer-only hubs (degree 72–98 in cancer) span a wide range in normal tissue—from isolated nodes up to 137 connections, just below the normal hub threshold of 140.
 
+This shows that top cancer hubs arise both from newly gained connections and from genes that retain comparatively high connectivity while the rest of the network becomes sparser, underscoring that co-expression structure is rewired between cancer and normal tissue.
 
+# Centrality 
 
-# TODO Centrality (OPTIONAL TASK)
+```{r centrality_check}
+compute_centralities <- function(g, condition_name, hub_ids) {
+  k   <- degree(g)
+  btw <- betweenness(g, normalized = TRUE)
+  eig <- eigen_centrality(g)$vector
+  # Closeness on the largest connected component (avoids disconnected-graph distortion)
+  lcc_nodes <- which(components(g)$membership == which.max(components(g)$csize))
+  g_lcc     <- induced_subgraph(g, lcc_nodes)
+  clo_lcc   <- closeness(g_lcc, normalized = TRUE)
+  clo       <- setNames(rep(NA_real_, vcount(g)), V(g)$name)
+  clo[names(clo_lcc)] <- clo_lcc
 
+  data.frame(
+    gene_id      = V(g)$name,
+    gene_name    = gene_symbol[V(g)$name],
+    condition    = condition_name,
+    is_hub       = V(g)$name %in% hub_ids,
+    degree       = k,
+    betweenness  = round(btw, 4),
+    closeness    = round(clo, 4),
+    eigenvector  = round(eig, 4)
+  )
+}
+
+cent_cancer <- compute_centralities(g_cancer, "cancer", names(hubs_cancer))
+cent_normal <- compute_centralities(g_normal, "normal", names(hubs_normal))
+cent_all    <- rbind(cent_cancer, cent_normal)
+
+# Spearman correlation between degree and other centralities (connected nodes)
+cent_cor <- cent_all %>%
+  filter(degree > 0) %>%
+  group_by(condition) %>%
+  summarise(
+    cor_deg_betweenness = round(cor(degree, betweenness, method = "spearman"), 3),
+    cor_deg_closeness   = round(cor(degree, closeness, method = "spearman", use = "complete.obs"), 3),
+    cor_deg_eigenvector = round(cor(degree, eigenvector, method = "spearman"), 3),
+    .groups = "drop"
+  )
+cent_cor
+
+# Top 5 bridge genes (highest betweenness) per condition — check if they are also degree hubs
+cent_all %>%
+  group_by(condition) %>%
+  slice_max(betweenness, n = 5) %>%
+  select(condition, gene_name, is_hub, degree, betweenness, closeness, eigenvector)
+```
+
+In the normal network, degree correlates strongly with closeness (0.956), eigenvector centrality (0.931), and betweenness (0.746), and four of the top five betweenness genes (SIM2, B3GAT1-DT, SBSPON, and LINGO2) are also top-5% degree hubs. This indicates that high-degree genes in normal tissue form a central, well-integrated core that both anchors dense neighborhoods and spans shortest paths across the network.
+
+In cancer, degree remains closely aligned with closeness (0.911) but shows weaker agreement with eigenvector centrality (0.758) and betweenness (0.611), with moderate-degree genes such as ARSF and UNC5A emerging among the top betweenness nodes outside the degree-hub set. This points to a more modular, rewired architecture in cancer where specific lower-degree genes act as bridges between distinct sub-networks rather than degree hubs dominating all shortest-path roles.
+
+These centrality patterns are useful for Task 4 because they show that hubs are not merely isolated high-degree nodes—especially in normal tissue, where strong agreement with eigenvector centrality indicates that hubs are tightly connected with one another inside a shared core. Tracking how those connected hub cores and lower-degree bridge genes change in the differential co-expression network ($|Z| \ge 3$) will help clarify how network coordination is rewired between cancer and normal tissue.
 
 # Save Results
 
@@ -732,17 +783,17 @@ write.csv(network_overview_table, results_path("task3_network_overview.csv"))
 write.csv(threshold_check, results_path("task3_threshold_check.csv"), row.names = FALSE)
 write.csv(hub_table, results_path("task3_hubs.csv"), row.names = FALSE)
 write.csv(degree_comparison, results_path("task3_degrees.csv"), row.names = FALSE)
+write.csv(cent_all, results_path("task3_centrality.csv"), row.names = FALSE)
 
-# Networks, correlations and hubs -> data/
+# Networks, correlations, hubs and centralities -> data/
 saveRDS(list(g_cancer = g_cancer,
              g_normal = g_normal,
              cor_cancer = cor_cancer,          # selected measure (cor_method)
              cor_normal = cor_normal,
              hubs_cancer = hubs_cancer,
              hubs_normal = hubs_normal,
+             cent_all = cent_all,
              cor_method = cor_method,
              cor_threshold = cor_threshold),
         data_path("task3_networks.rds"))
-
 ```
-
