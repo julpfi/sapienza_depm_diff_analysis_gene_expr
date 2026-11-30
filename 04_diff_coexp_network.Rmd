@@ -1,0 +1,187 @@
+---
+title: "04 - Differential Co-expressed Network"
+author: "Julius Pfingsten, Simone Massinelli"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center"
+)
+```
+
+# Setup
+
+```{r config}
+source("config.R")
+check_and_load_packages(required_packages)    # Installation done in 01_ 
+set.seed(random_seed)
+```
+
+# Load Data from Previous Tasks
+
+```{r load_task4_data}
+# Task 1 & Task 2 outputs
+paired_se <- readRDS(data_path("paired_se.rds"))
+vst_expr  <- readRDS(data_path("vst.rds"))
+degs      <- read.csv(results_path("degs.csv"), stringsAsFactors = FALSE)
+
+# Task 3 saved bundle (networks, Spearman correlation matrices, hubs, centralities)
+task3_res <- readRDS(data_path("task3_networks.rds"))
+
+g_cancer      <- task3_res$g_cancer
+g_normal      <- task3_res$g_normal
+cor_cancer    <- task3_res$cor_cancer
+cor_normal    <- task3_res$cor_normal
+hubs_cancer   <- task3_res$hubs_cancer
+hubs_normal   <- task3_res$hubs_normal
+cent_all      <- if (!is.null(task3_res$cent_all)) task3_res$cent_all else read.csv(results_path("task3_centrality.csv"), stringsAsFactors = FALSE)
+cor_method    <- task3_res$cor_method
+cor_threshold <- task3_res$cor_threshold
+
+# Task 3 summary tables (optional reference)
+hub_table_t3 <- read.csv(results_path("task3_hubs.csv"), stringsAsFactors = FALSE)
+deg_comp_t3  <- read.csv(results_path("task3_degrees.csv"), stringsAsFactors = FALSE)
+
+# Gene annotation & sample metadata
+gene_symbol <- setNames(rowData(paired_se)$gene_name, rownames(paired_se))
+sample_metadata <- as.data.frame(colData(paired_se))
+
+# Alignment & consistency checks across tasks
+stopifnot(
+  identical(colnames(vst_expr), rownames(sample_metadata)),
+  all(degs$gene_id %in% rownames(vst_expr)),
+  identical(rownames(cor_cancer), degs$gene_id),
+  identical(colnames(cor_cancer), degs$gene_id),
+  identical(rownames(cor_normal), degs$gene_id),
+  identical(colnames(cor_normal), degs$gene_id)
+)
+
+cancer_samples <- rownames(sample_metadata)[sample_metadata$condition == "cancer"]
+normal_samples <- rownames(sample_metadata)[sample_metadata$condition == "normal"]
+
+deg_ids          <- degs$gene_id
+common_hubs      <- intersect(names(hubs_cancer), names(hubs_normal))
+cancer_only_hubs <- setdiff(names(hubs_cancer), names(hubs_normal))
+normal_only_hubs <- setdiff(names(hubs_normal), names(hubs_cancer))
+
+cat("Loaded", length(deg_ids), "DEGs |",
+    "Cancer samples:", length(cancer_samples), "|",
+    "Normal samples:", length(normal_samples), "\n",
+    "Task 3 measure:", cor_method, "| threshold:", cor_threshold, "|",
+    "Cancer hubs:", length(hubs_cancer), "| Normal hubs:", length(hubs_normal), "\n")
+```
+
+```{r diff_network_overview}
+network_overview <- function(g) {
+  k <- degree(g)
+  data.frame(
+    nodes = vcount(g),
+    edges = ecount(g),
+    density = round(edge_density(g), 4),
+    mean_degree = round(mean(k), 1),
+    median_degree = median(k),
+    max_degree = max(k),
+    isolated = round(sum(k == 0) / vcount(g), 3),
+    lcc_fraction = round(max(components(g)$csize) / vcount(g), 3),
+    clustering = round(transitivity(g, type = "global"), 3),
+    path_length = round(mean_distance(g), 2)
+  )
+}
+
+t(network_overview(g_diff))
+```
+
+```{r diff_scale_free}
+check_scale_free <- function(g) {
+  k  <- degree(g)
+  dd <- as.data.frame(table(k[k > 0]))
+  colnames(dd) <- c("k", "count")
+  dd$k <- as.numeric(as.character(dd$k))
+  dd$p <- dd$count / vcount(g)
+
+  loglog_fit <- lm(log10(p) ~ log10(k), data = dd)
+  powerlaw   <- fit_power_law(k[k > 0], implementation = "plfit", p.value = TRUE)
+
+  data.frame(
+    gamma_loglog = round(-unname(coef(loglog_fit)[2]), 2),
+    r2_loglog = round(summary(loglog_fit)$r.squared, 4),
+    gamma_mle = round(powerlaw$alpha, 2),
+    k_min = powerlaw$xmin,
+    ks_p_value = round(powerlaw$KS.p, 4)
+  )
+}
+
+check_scale_free(g_diff)
+```
+
+```{r diff_degree_distribution_plot, fig.width=5, fig.height=4}
+k_diff <- degree(g_diff)
+dd_diff <- as.data.frame(table(k_diff[k_diff > 0]))
+colnames(dd_diff) <- c("k", "count")
+dd_diff$k <- as.numeric(as.character(dd_diff$k))
+dd_diff$p <- dd_diff$count / vcount(g_diff)
+
+p_diff_degree <- ggplot(dd_diff, aes(x = k, y = p)) +
+  geom_point(colour = color_palette[["primary"]], alpha = 0.7) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = "black", linewidth = 0.6) +
+  scale_x_log10() +
+  scale_y_log10() +
+  labs(x = "Degree k (log scale)", y = "P(k) (log scale)",
+       title = paste0("Differential network degree distribution (|Z| >= ", z_threshold, ")"))
+
+p_diff_degree
+save_plot(p_diff_degree, "task4_diff_degree_distribution", width = 5, height = 4)
+```
+
+```{r diff_signed_subnetworks}
+find_hubs <- function(g, fraction = hub_fraction) {
+  k <- degree(g)
+  cutoff <- quantile(k[k > 0], 1 - fraction)
+  sort(k[k >= cutoff], decreasing = TRUE)
+}
+
+adj_pos <- (z_diff >= z_threshold) * 1
+adj_neg <- (z_diff <= -z_threshold) * 1
+diag(adj_pos) <- 0
+diag(adj_neg) <- 0
+
+g_diff_pos <- graph_from_adjacency_matrix(adj_pos, mode = "undirected")
+g_diff_neg <- graph_from_adjacency_matrix(adj_neg, mode = "undirected")
+
+hubs_pos  <- find_hubs(g_diff_pos)
+hubs_neg  <- find_hubs(g_diff_neg)
+hubs_diff <- find_hubs(g_diff)
+
+cat("Positive subnetwork (Z >=", z_threshold, ") -> edges:", ecount(g_diff_pos),
+    "| hubs:", length(hubs_pos), "\n",
+    "Negative subnetwork (Z <=", -z_threshold, ") -> edges:", ecount(g_diff_neg),
+    "| hubs:", length(hubs_neg),
+    "| overlap:", length(intersect(names(hubs_pos), names(hubs_neg))), "\n")
+```
+
+```{r diff_signed_hub_table}
+signed_hub_table <- data.frame(
+  gene_id = union(names(hubs_pos), names(hubs_neg)),
+  stringsAsFactors = FALSE
+) %>%
+  mutate(
+    gene_name    = gene_symbol[gene_id],
+    hub_role     = case_when(
+      gene_id %in% names(hubs_pos) & gene_id %in% names(hubs_neg) ~ "both",
+      gene_id %in% names(hubs_pos) ~ "positive_only",
+      TRUE ~ "negative_only"
+    ),
+    deg_pos      = degree(g_diff_pos)[gene_id],
+    deg_neg      = degree(g_diff_neg)[gene_id],
+    in_diff_hubs = gene_id %in% names(hubs_diff)
+  ) %>%
+  left_join(degs %>% select(gene_id, log2FoldChange, status), by = "gene_id") %>%
+  arrange(hub_role, desc(deg_pos), desc(deg_neg))
+
+signed_hub_table
+```
