@@ -646,7 +646,7 @@ hub_table <- data.frame(gene_id = union(names(hubs_cancer), names(hubs_normal)))
     degree_cancer = degree_cancer[gene_id],
     degree_normal = degree_normal[gene_id]
   ) %>%
-  left_join(degs %>% select(gene_id, log2FoldChange, padj, status), by = "gene_id") %>%
+  left_join(degs %>% dplyr::select(gene_id, log2FoldChange, padj, status), by = "gene_id") %>%
   arrange(hub_type, desc(degree_cancer))
 
 hub_table
@@ -762,20 +762,335 @@ cent_cor
 cent_all %>%
   group_by(condition) %>%
   slice_max(betweenness, n = 5) %>%
-  select(condition, gene_name, is_hub, degree, betweenness, closeness, eigenvector)
+  dplyr::select(condition, gene_name, is_hub, degree, betweenness, closeness, eigenvector)
 ```
 
 In the normal network, degree correlates strongly with closeness (0.956), eigenvector centrality (0.931), and betweenness (0.746), and four of the top five betweenness genes (SIM2, B3GAT1-DT, SBSPON, and LINGO2) are also top-5% degree hubs. This indicates that high-degree genes in normal tissue form a central, well-integrated core that both anchors dense neighborhoods and spans shortest paths across the network.
 
 In cancer, degree remains closely aligned with closeness (0.911) but shows weaker agreement with eigenvector centrality (0.758) and betweenness (0.611), with moderate-degree genes such as ARSF and UNC5A emerging among the top betweenness nodes outside the degree-hub set. This points to a more modular, rewired architecture in cancer where specific lower-degree genes act as bridges between distinct sub-networks rather than degree hubs dominating all shortest-path roles.
 
-These centrality patterns are useful for Task 4 because they show that hubs are not merely isolated high-degree nodes—especially in normal tissue, where strong agreement with eigenvector centrality indicates that hubs are tightly connected with one another inside a shared core. Tracking how those connected hub cores and lower-degree bridge genes change in the differential co-expression network ($|Z| \ge 3$) will help clarify how network coordination is rewired between cancer and normal tissue.
+# Community detection
+
+Because both co-expression networks show strong small-world organization with elevated clustering and short path lengths, global metrics alone do not show how individual DEGs group into local neighborhoods.
+
+Community detection partitions each network into tightly connected modules of co-expressed genes that likely reflect shared regulation, tissue or cell-type composition, or coordinated biological processes, while letting us see how high-degree hubs relate to those sub-networks before inspecting the resulting modules.
+
+```{r community_hub_ggplot, fig.width=10, fig.height=4.8}
+plot_communities_ggplot <- function(g, hub_ids, title_txt, non_hub_alpha = 0.25) {
+  g_sub <- induced_subgraph(g, V(g)[degree(g) > 0])
+  comm  <- cluster_louvain(g_sub)
+  memb  <- factor(membership(comm))
+  n_com <- nlevels(memb)
+
+  # Layout-only weights: pull same-community nodes together, loosen cross-community pull
+  edges_idx  <- igraph::ends(g_sub, E(g_sub), names = FALSE)
+  same_comm  <- memb[edges_idx[, 1]] == memb[edges_idx[, 2]]
+  lay_weight <- ifelse(same_comm, 4.0, 0.15)
+
+  set.seed(random_seed)
+  coords <- layout_with_fr(g_sub, weights = lay_weight, niter = 800)
+
+  nodes_df <- data.frame(
+    name      = V(g_sub)$name,
+    x         = coords[, 1],
+    y         = coords[, 2],
+    community = memb,
+    is_hub    = V(g_sub)$name %in% hub_ids,
+    stringsAsFactors = FALSE
+  )
+
+  edges_df <- data.frame(
+    x    = coords[edges_idx[, 1], 1],
+    y    = coords[edges_idx[, 1], 2],
+    xend = coords[edges_idx[, 2], 1],
+    yend = coords[edges_idx[, 2], 2]
+  )
+
+  pal <- setNames(hcl.colors(n_com, "Dynamic"), levels(memb))
+
+  ggplot() +
+    geom_segment(
+      data = edges_df,
+      aes(x = x, y = y, xend = xend, yend = yend),
+      colour = "grey65", alpha = 0.18, linewidth = 0.25
+    ) +
+    geom_point(
+      data = filter(nodes_df, !is_hub),
+      aes(x = x, y = y, colour = community),
+      alpha = non_hub_alpha, size = 1.8
+    ) +
+    geom_point(
+      data = filter(nodes_df, is_hub),
+      aes(x = x, y = y, colour = community),
+      alpha = 1.0, size = 3.6
+    ) +
+    geom_point(
+      data = filter(nodes_df, is_hub),
+      aes(x = x, y = y),
+      shape = 21, colour = "black", fill = NA, size = 3.6, stroke = 0.5
+    ) +
+    scale_colour_manual(values = pal) +
+    labs(
+      title = sprintf("%s (%d communities, Q = %.2f)", title_txt, n_com, modularity(comm)),
+      x = NULL, y = NULL, colour = "Community"
+    ) +
+    theme(
+      axis.text = element_blank(),
+      axis.ticks = element_blank(),
+      panel.grid = element_blank()
+    )
+}
+
+p_comm_cancer <- plot_communities_ggplot(g_cancer, names(hubs_cancer), "Cancer")
+p_comm_normal <- plot_communities_ggplot(g_normal, names(hubs_normal), "Normal")
+
+p_comm_cancer
+p_comm_normal
+```
+
+Standard Louvain clustering at default resolution ($\gamma = 1.0$) created small peripheral clusters that fragment downstream functional interpretation.
+
+To achieve bigger clusters, we can try to use a resolution parameter smaller than 1. For instance, we try with $\gamma = 0.5$.
+
+```{r community_hub_resolution, fig.width=10, fig.height=4.8}
+comm_resolution <- 0.50
+min_comm_size   <- 15   # minimum number of nodes in a community to include in enrichment
+
+get_comm_object <- function(g, resolution = comm_resolution) {
+  set.seed(random_seed)
+  g_sub <- igraph::induced_subgraph(g, igraph::V(g)[igraph::degree(g) > 0])
+  comm  <- igraph::cluster_louvain(g_sub, resolution = resolution)
+  list(g_sub = g_sub, comm = comm)
+}
+
+comm_cardinality_table <- function(g, hub_ids, condition_label, resolution = comm_resolution) {
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g_sub
+  memb    <- igraph::membership(res_obj$comm)
+  names_v <- igraph::V(g_sub)$name
+
+  df <- data.frame(
+    gene_id   = names_v,
+    community = as.integer(memb),
+    is_hub    = names_v %in% hub_ids,
+    stringsAsFactors = FALSE
+  )
+
+  df %>%
+    dplyr::group_by(community) %>%
+    dplyr::summarise(
+      condition     = condition_label,
+      resolution    = resolution,
+      n_nodes       = dplyr::n(),
+      n_hubs        = sum(is_hub),
+      n_mapped_sym  = length(unique(stats::na.omit(unname(gene_symbol[gene_id])))),
+      hub_symbols   = paste(sort(unique(stats::na.omit(unname(gene_symbol[gene_id[is_hub]])))), collapse = ", "),
+      .groups       = "drop"
+    ) %>%
+    dplyr::arrange(dplyr::desc(n_nodes), community)
+}
+
+comm_sizes_cancer <- comm_cardinality_table(g_cancer, names(hubs_cancer), "cancer", comm_resolution)
+comm_sizes_normal <- comm_cardinality_table(g_normal, names(hubs_normal), "normal", comm_resolution)
+comm_sizes_all    <- dplyr::bind_rows(comm_sizes_cancer, comm_sizes_normal)
+
+comm_sizes_all
+
+plot_communities_res <- function(g, hub_ids, title_txt, resolution = comm_resolution, non_hub_alpha = 0.25) {
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g_sub
+  comm    <- res_obj$comm
+  memb    <- factor(igraph::membership(comm))
+  n_com   <- nlevels(memb)
+
+  edges_idx  <- igraph::ends(g_sub, igraph::E(g_sub), names = FALSE)
+  same_comm  <- memb[edges_idx[, 1]] == memb[edges_idx[, 2]]
+  lay_weight <- ifelse(same_comm, 4.0, 0.15)
+
+  set.seed(random_seed)
+  coords <- igraph::layout_with_fr(g_sub, weights = lay_weight, niter = 800)
+
+  nodes_df <- data.frame(
+    name      = igraph::V(g_sub)$name,
+    x         = coords[, 1],
+    y         = coords[, 2],
+    community = memb,
+    is_hub    = igraph::V(g_sub)$name %in% hub_ids,
+    stringsAsFactors = FALSE
+  )
+
+  edges_df <- data.frame(
+    x    = coords[edges_idx[, 1], 1],
+    y    = coords[edges_idx[, 1], 2],
+    xend = coords[edges_idx[, 2], 1],
+    yend = coords[edges_idx[, 2], 2]
+  )
+
+  pal <- setNames(grDevices::hcl.colors(n_com, "Dynamic"), levels(memb))
+
+  ggplot2::ggplot() +
+    ggplot2::geom_segment(
+      data = edges_df,
+      ggplot2::aes(x = x, y = y, xend = xend, yend = yend),
+      colour = "grey65", alpha = 0.18, linewidth = 0.25
+    ) +
+    ggplot2::geom_point(
+      data = dplyr::filter(nodes_df, !is_hub),
+      ggplot2::aes(x = x, y = y, colour = community),
+      alpha = non_hub_alpha, size = 1.8
+    ) +
+    ggplot2::geom_point(
+      data = dplyr::filter(nodes_df, is_hub),
+      ggplot2::aes(x = x, y = y, colour = community),
+      alpha = 1.0, size = 3.6
+    ) +
+    ggplot2::geom_point(
+      data = dplyr::filter(nodes_df, is_hub),
+      ggplot2::aes(x = x, y = y),
+      shape = 21, colour = "black", fill = NA, size = 3.6, stroke = 0.5
+    ) +
+    ggplot2::scale_colour_manual(values = pal) +
+    ggplot2::labs(
+      title = sprintf("%s (res = %.2f, %d comms, Q = %.2f)",
+                      title_txt, resolution, n_com, igraph::modularity(comm, resolution = resolution)),
+      x = NULL, y = NULL, colour = "Community"
+    ) +
+    ggplot2::theme(
+      axis.text = ggplot2::element_blank(),
+      axis.ticks = ggplot2::element_blank(),
+      panel.grid = ggplot2::element_blank()
+    )
+}
+
+p_comm_cancer <- plot_communities_res(g_cancer, names(hubs_cancer), "Cancer", resolution = comm_resolution)
+p_comm_normal <- plot_communities_res(g_normal, names(hubs_normal), "Normal", resolution = comm_resolution)
+
+p_comm_cancer
+p_comm_normal
+save_plot(p_comm_cancer, "task3_communities_hubs_cancer", width = 6, height = 5)
+save_plot(p_comm_normal, "task3_communities_hubs_normal", width = 6, height = 5)
+```
+
+At resolution $\gamma = 0.50$, both networks organize into a few major communities alongside minor small fragments.
+
+In the cancer network, most hubs concentrate within a single large module (Cancer_C3) with a smaller subset in Cancer_C1, whereas in the normal network all 28 hubs belong to the largest module (Normal_C2). This contrast points to a more compartmentalized hub arrangement in cancer compared with a single dominant hub community in normal tissue.
+
+
+```{r enrich_large_communities, fig.width=10, fig.height=7.5}
+extract_large_comm_lists <- function(g, condition_label, resolution = comm_resolution, min_nodes = min_comm_size) {
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g_sub
+  memb    <- igraph::membership(res_obj$comm)
+  sizes   <- table(memb)
+  big_ids <- as.integer(names(sizes[sizes >= min_nodes]))
+
+  out <- lapply(big_ids, function(cid) {
+    ids <- igraph::V(g_sub)$name[memb == cid]
+    unique(stats::na.omit(unname(gene_symbol[ids])))
+  })
+  names(out) <- paste0(tools::toTitleCase(condition_label), "_C", big_ids)
+  out
+}
+
+comm_gene_lists <- c(
+  extract_large_comm_lists(g_cancer, "cancer", resolution = comm_resolution, min_nodes = min_comm_size),
+  extract_large_comm_lists(g_normal, "normal", resolution = comm_resolution, min_nodes = min_comm_size)
+)
+
+bg_symbols <- unique(stats::na.omit(unname(gene_symbol[rownames(vst_expr)])))
+
+set.seed(random_seed)
+ego_large_comms <- clusterProfiler::compareCluster(
+  geneCluster   = comm_gene_lists,
+  fun           = "enrichGO",
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "SYMBOL",
+  ont           = "BP",
+  universe      = bg_symbols,
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05,
+  readable      = TRUE
+)
+
+p_ego_large <- clusterProfiler::dotplot(ego_large_comms, showCategory = 3, label_format = 55) +
+  ggplot2::labs(
+    title = sprintf("GO Biological Process Across Major Communities (n >= %d, res = %.2f)",
+                    min_comm_size, comm_resolution)
+  ) +
+  ggplot2::theme(
+    axis.text.y = ggplot2::element_text(
+      size = 9,
+      lineheight = 1.15,
+      margin = ggplot2::margin(t = 2, b = 2, r = 4)
+    )
+  )
+
+p_ego_large
+save_plot(p_ego_large, "task3_go_bp_major_communities", width = 10, height = 7.5)
+
+# Return pathway gene lists and Task 3 hubs directly in the notebook
+all_t3_hubs <- unique(c(names(hubs_cancer), names(hubs_normal)))
+
+pathway_genes_df <- as.data.frame(ego_large_comms) %>%
+  dplyr::mutate(
+    genes_list = lapply(strsplit(geneID, "/"), function(syms) trimws(syms))
+  ) %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+    pathway_genes = paste(sort(unique(genes_list)), collapse = ", "),
+    hubs_in_pathway = paste(
+      sort(unique(genes_list[genes_list %in% unname(gene_symbol[all_t3_hubs])])),
+      collapse = ", "
+    )
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(Cluster, ID, Description, Count, GeneRatio, p.adjust, pathway_genes, hubs_in_pathway) %>%
+  dplyr::arrange(Cluster, p.adjust)
+```
+
+Rather than isolated terms, the enriched GO Biological Processes group into three main functional families across the major communities, all of which align with core pathways implicated in prostate adenocarcinoma (PRAD).
+
+First, Cancer_C1 and Normal_C3 share a muscle contraction and development family (including muscle system process and striated muscle cell development), reflecting the prominent stromal and smooth-muscle remodeling documented in TCGA-PRAD transcriptomic and co-expression analyses (Wang et al., 2022).
+
+Second, Cancer_C4 and Normal_C2 (with a minor link in Cancer_C2) converge on a sensory and chemical-stimulus perception family driven by ectopic olfactory G-protein coupled receptor signaling—most notably OR51E2 (PSGR), which has been shown to promote neuroendocrine trans-differentiation and tumor progression in prostate cancer (Abaffy et al., 2018).
+
+Third, Cancer_C2, Normal_C2, and Normal_C3 highlight a cell-fate and neuronal differentiation family tied to neuroendocrine lineage plasticity and treatment-resistant progression in PRAD (Jiang et al., 2025), whereas hormone regulation is confined to Normal_C1 and Cancer_C3 shows no significant GO BP enrichment.
+
+```{r focused_pathway_genes}
+target_desc <- "detection of chemical stimulus involved in sensory perception"
+
+all_t3_hubs    <- unique(c(names(hubs_cancer), names(hubs_normal)))
+t3_hub_symbols <- sort(unique(stats::na.omit(unname(gene_symbol[all_t3_hubs]))))
+
+ego_df <- as.data.frame(ego_large_comms)
+matched_rows <- ego_df[tolower(trimws(ego_df$Description)) == target_desc, ]
+
+for (i in seq_len(nrow(matched_rows))) {
+  r <- matched_rows[i, ]
+  genes <- sort(unique(trimws(unlist(strsplit(r$geneID, "/")))))
+  hubs_hit <- intersect(genes, t3_hub_symbols)
+
+  cat(sprintf(
+    "\n[%s] %s (adj.p = %.2e, n = %d)\n  Genes: %s\n  Task 3 Hubs: %s\n",
+    r$Cluster,
+    r$Description,
+    r$p.adjust,
+    length(genes),
+    paste(genes, collapse = ", "),
+    if (length(hubs_hit) > 0) paste(hubs_hit, collapse = ", ") else "none"
+  ))
+}
+```
+Focusing on "detection of chemical stimulus involved in sensory perception", the pathway appears across Cancer_C2 (CST2, OR51D1, OR52I1; adj.p = 4.92e-02), Cancer_C4 (OR51A4, OR51E2, OR51G2, OR51L1, OR51S1, OR51T1, OR52R1; adj.p = 6.57e-11), and Normal_C2 (OR51D1, OR51E2, OR51G2, OR51L1, OR51S1, OR51T1, OR52I1, OR52R1; adj.p = 7.48e-06), with none of these genes appearing among the top-5% Task 3 degree hubs.
+
+In prostate cancer (PRAD) literature, OR51E2 (PSGR) is a well-known prostate-associated olfactory/GPCR gene studied in tumor progression and neuroendocrine/lineage plasticity, and CST2 has also been linked to prostate cancer/tumor signatures, confirming that the co-expression modules capture recognizable biology. By contrast, several neighboring OR51 / OR52 genes have less dedicated PRAD literature and often co-cluster due to shared family/genomic organization—so rather than claiming a novel gene discovery from sensory GO terms alone, we can frame the split of OR51D1 and OR52I1 into Cancer_C2 (alongside CST2) versus the OR51E2/cluster retention in Cancer_C4 as a candidate rewiring observation to verify against literature and Task 4 differential hubs.
 
 # Save Results
 
 
 ```{r save_results}
-# Tables -> results/ 
+# Tables -> results/
 network_overview_table <- rbind(cancer = network_overview(g_cancer),
                                 normal = network_overview(g_normal))
 
@@ -784,11 +1099,13 @@ write.csv(threshold_check, results_path("task3_threshold_check.csv"), row.names 
 write.csv(hub_table, results_path("task3_hubs.csv"), row.names = FALSE)
 write.csv(degree_comparison, results_path("task3_degrees.csv"), row.names = FALSE)
 write.csv(cent_all, results_path("task3_centrality.csv"), row.names = FALSE)
+write.csv(comm_sizes_all, results_path("task3_community_cardinality.csv"), row.names = FALSE)
+write.csv(pathway_genes_df, results_path("task3_community_pathway_genes.csv"), row.names = FALSE)
 
 # Networks, correlations, hubs and centralities -> data/
 saveRDS(list(g_cancer = g_cancer,
              g_normal = g_normal,
-             cor_cancer = cor_cancer,          # selected measure (cor_method)
+             cor_cancer = cor_cancer,
              cor_normal = cor_normal,
              hubs_cancer = hubs_cancer,
              hubs_normal = hubs_normal,

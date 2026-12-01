@@ -13,7 +13,7 @@ random_seed       <- 1019
 # All packages of the project
 # Check installation in 01_data_preparation.Rmd
 required_packages <- c("TCGAbiolinks", "SummarizedExperiment", "dplyr", "tibble",
-                       "DESeq2", "ggplot2", "igraph")
+                       "DESeq2", "ggplot2", "igraph", "clusterProfiler", "org.Hs.eg.db")
 
 # Check that packages are installed, then load them (used in notebooks 02+)
 check_and_load_packages <- function(packages) {
