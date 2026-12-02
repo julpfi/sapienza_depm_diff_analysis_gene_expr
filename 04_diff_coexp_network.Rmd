@@ -1,5 +1,5 @@
 ---
-title: "04 - Differential Co-expressed Network"
+title: "04 - Differential Co-expression Network"
 author: "Julius Pfingsten, Simone Massinelli"
 date: "`r Sys.Date()`"
 output: html_document
@@ -16,21 +16,25 @@ knitr::opts_chunk$set(
 
 # Setup
 
+Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, and all required packages installed in `01_data_preparation.Rmd` are verified and attached.
+
 ```{r config}
 source("config.R")
-check_and_load_packages(required_packages)    # Installation done in 01_ 
+check_and_load_packages(required_packages)
 set.seed(random_seed)
 ```
 
 # Load Data from Previous Tasks
 
+We load the matched cohort metadata (`paired_se`), variance-stabilized expression matrix (`vst_expr`), differentially expressed gene table (`degs.csv`), and the Task 3 network bundle (`task3_networks.rds`), verifying gene and sample alignment across all inputs.
+
 ```{r load_task4_data}
-# Task 1 & Task 2 outputs
+# Load Task 1 & Task 2 outputs (matched cohort, VST expression, and DEG table)
 paired_se <- readRDS(data_path("paired_se.rds"))
 vst_expr  <- readRDS(data_path("vst.rds"))
 degs      <- read.csv(results_path("degs.csv"), stringsAsFactors = FALSE)
 
-# Task 3 saved bundle (networks, Spearman correlation matrices, hubs, centralities)
+# Load Task 3 saved bundle (condition-specific graphs, correlation matrices, hubs, centralities)
 task3_res <- readRDS(data_path("task3_networks.rds"))
 
 g_cancer      <- task3_res$g_cancer
@@ -39,62 +43,115 @@ cor_cancer    <- task3_res$cor_cancer
 cor_normal    <- task3_res$cor_normal
 hubs_cancer   <- task3_res$hubs_cancer
 hubs_normal   <- task3_res$hubs_normal
-cent_all      <- if (!is.null(task3_res$cent_all)) task3_res$cent_all else read.csv(results_path("task3_centrality.csv"), stringsAsFactors = FALSE)
+cent_all      <- if (!is.null(task3_res$cent_all)) {
+  task3_res$cent_all
+} else {
+  read.csv(results_path("task3_centrality.csv"), stringsAsFactors = FALSE)
+}
 cor_method    <- task3_res$cor_method
 cor_threshold <- task3_res$cor_threshold
 
-# Task 3 summary tables (optional reference)
+# Load Task 3 reference tables (hub summaries and per-gene degree comparisons)
 hub_table_t3 <- read.csv(results_path("task3_hubs.csv"), stringsAsFactors = FALSE)
 deg_comp_t3  <- read.csv(results_path("task3_degrees.csv"), stringsAsFactors = FALSE)
 
-# Gene annotation & sample metadata
-gene_symbol <- setNames(rowData(paired_se)$gene_name, rownames(paired_se))
-sample_metadata <- as.data.frame(colData(paired_se))
+# Map Ensembl/row IDs to gene symbols and extract sample metadata
+gene_symbol     <- setNames(SummarizedExperiment::rowData(paired_se)$gene_name, rownames(paired_se))
+sample_metadata <- as.data.frame(SummarizedExperiment::colData(paired_se))
 
-# Alignment & consistency checks across tasks
+# Verify alignment across expression matrix, sample metadata, DEGs, and correlation matrices
 stopifnot(
   identical(colnames(vst_expr), rownames(sample_metadata)),
   all(degs$gene_id %in% rownames(vst_expr)),
   identical(rownames(cor_cancer), degs$gene_id),
   identical(colnames(cor_cancer), degs$gene_id),
   identical(rownames(cor_normal), degs$gene_id),
-  identical(colnames(cor_normal), degs$gene_id)
+  identical(colnames(cor_normal), degs$gene_id),
+  length(intersect(names(hubs_cancer), names(hubs_normal))) == 0
 )
 
+# Split sample IDs by condition and store DEG IDs
 cancer_samples <- rownames(sample_metadata)[sample_metadata$condition == "cancer"]
 normal_samples <- rownames(sample_metadata)[sample_metadata$condition == "normal"]
+deg_ids        <- degs$gene_id
 
-deg_ids          <- degs$gene_id
-common_hubs      <- intersect(names(hubs_cancer), names(hubs_normal))
-cancer_only_hubs <- setdiff(names(hubs_cancer), names(hubs_normal))
-normal_only_hubs <- setdiff(names(hubs_normal), names(hubs_cancer))
-
-cat("Loaded", length(deg_ids), "DEGs |",
-    "Cancer samples:", length(cancer_samples), "|",
-    "Normal samples:", length(normal_samples), "\n",
-    "Task 3 measure:", cor_method, "| threshold:", cor_threshold, "|",
-    "Cancer hubs:", length(hubs_cancer), "| Normal hubs:", length(hubs_normal), "\n")
+cat(
+  "Loaded", length(deg_ids), "DEGs |",
+  "Cancer samples:", length(cancer_samples), "|",
+  "Normal samples:", length(normal_samples), "\n",
+  "Task 3 measure:", cor_method, "| threshold:", cor_threshold, "|",
+  "Cancer hubs:", length(hubs_cancer), "| Normal hubs:", length(hubs_normal), "\n"
+)
 ```
+
+
+# Differential Co-expression Computation
+
+We compute pairwise Fisher's $z$-transformed correlation differences between `cancer` ($n = 52$) and `normal` ($n = 52$) samples across the 552 DEGs, then construct the unweighted differential co-expression graph (`g_diff`) by thresholding at $|Z| \ge \text{z\_threshold}$ with zero diagonal (no self-loops).
+
+```{r compute_diff_network}
+
+n_cancer <- length(cancer_samples)
+n_normal <- length(normal_samples)
+
+# Clip correlations slightly inside (-1, 1) to avoid infinite Fisher z values
+r_c <- pmin(pmax(cor_cancer[deg_ids, deg_ids], -0.999999), 0.999999)
+r_n <- pmin(pmax(cor_normal[deg_ids, deg_ids], -0.999999), 0.999999)
+
+# Fisher's z-transformation and standardized difference Z_ij
+z_c <- 0.5 * log((1 + r_c) / (1 - r_c))
+z_n <- 0.5 * log((1 + r_n) / (1 - r_n))
+se_diff <- sqrt(1 / (n_cancer - 3) + 1 / (n_normal - 3))
+
+z_diff <- (z_c - z_n) / se_diff
+diag(z_diff) <- 0
+
+# Binary adjacency matrix: edge present if |Z_ij| >= z_threshold
+adj_diff <- (abs(z_diff) >= z_threshold) * 1
+diag(adj_diff) <- 0
+
+g_diff <- igraph::graph_from_adjacency_matrix(adj_diff, mode = "undirected")
+
+cat(
+  "Differential network (|Z| >=", z_threshold,
+  ") -> nodes:", igraph::vcount(g_diff),
+  "| edges:", igraph::ecount(g_diff), "\n"
+)
+```
+
+# Differential Network Topology
+
+## Network Overview
+
+Global topological characteristics of the differential co-expression network (`g_diff`) are summarized using the same metrics applied to the condition-specific networks in `03_coexpression_networks.Rmd`.
 
 ```{r diff_network_overview}
 network_overview <- function(g) {
   k <- degree(g)
   data.frame(
-    nodes = vcount(g),
-    edges = ecount(g),
-    density = round(edge_density(g), 4),
-    mean_degree = round(mean(k), 1),
+    nodes         = vcount(g),
+    edges         = ecount(g),
+    density       = round(edge_density(g), 4),
+    mean_degree   = round(mean(k), 1),
     median_degree = median(k),
-    max_degree = max(k),
-    isolated = round(sum(k == 0) / vcount(g), 3),
-    lcc_fraction = round(max(components(g)$csize) / vcount(g), 3),
-    clustering = round(transitivity(g, type = "global"), 3),
-    path_length = round(mean_distance(g), 2)
+    max_degree    = max(k),
+    isolated      = round(sum(k == 0) / vcount(g), 3),
+    lcc_fraction  = round(max(components(g)$csize) / vcount(g), 3),
+    clustering    = round(transitivity(g, type = "global"), 3),
+    path_length   = round(mean_distance(g), 2)
   )
 }
 
 t(network_overview(g_diff))
 ```
+
+At $|Z| \ge 3$, the differential co-expression network comprises 7,757 rewired edges across 552 DEGs (density = 0.051, mean_degree = 28.1, median_degree = 20, max_degree = 177), with 98.9% of genes (546 of 552, leaving only 6 isolated genes) participating in a single connected backbone (path_length = 2.48).
+
+Compared with the condition-specific networks in Task 3, global clustering is markedly lower (0.181 vs. 0.58 in cancer and 0.51 in normal tissue), indicating that statistically significant correlation shifts span across neighborhoods rather than remaining confined within single tightly clustered modules.
+
+## Scale-Free Check and Degree Distribution
+
+We test whether the differential co-expression degree distribution follows a power-law decay via log–log linear regression and maximum-likelihood fitting with a Kolmogorov–Smirnov goodness-of-fit test (`fit_power_law()`).
 
 ```{r diff_scale_free}
 check_scale_free <- function(g) {
@@ -109,18 +166,22 @@ check_scale_free <- function(g) {
 
   data.frame(
     gamma_loglog = round(-unname(coef(loglog_fit)[2]), 2),
-    r2_loglog = round(summary(loglog_fit)$r.squared, 4),
-    gamma_mle = round(powerlaw$alpha, 2),
-    k_min = powerlaw$xmin,
-    ks_p_value = round(powerlaw$KS.p, 4)
+    r2_loglog    = round(summary(loglog_fit)$r.squared, 4),
+    gamma_mle    = round(powerlaw$alpha, 2),
+    k_min        = powerlaw$xmin,
+    ks_p_value   = round(powerlaw$KS.p, 4)
   )
 }
 
 check_scale_free(g_diff)
 ```
 
+Across the full degree range, the differential network does not follow a clean power-law distribution (gamma_loglog = 0.85, R^2 = 0.686, outside the canonical 2–3 scaling regime).
+
+While the extreme upper tail (k >= 108) is statistically compatible with a power-law fit under the Kolmogorov–Smirnov test (ks_p_value = 0.8728, gamma_mle = 8.69), the high k_min cutoff and moderate log–log fit indicate that top differential hubs sit in a distinct high-degree tail rather than a global scale-free topology across all nodes.
+
 ```{r diff_degree_distribution_plot, fig.width=5, fig.height=4}
-k_diff <- degree(g_diff)
+k_diff  <- degree(g_diff)
 dd_diff <- as.data.frame(table(k_diff[k_diff > 0]))
 colnames(dd_diff) <- c("k", "count")
 dd_diff$k <- as.numeric(as.character(dd_diff$k))
@@ -131,16 +192,25 @@ p_diff_degree <- ggplot(dd_diff, aes(x = k, y = p)) +
   geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = "black", linewidth = 0.6) +
   scale_x_log10() +
   scale_y_log10() +
-  labs(x = "Degree k (log scale)", y = "P(k) (log scale)",
-       title = paste0("Differential network degree distribution (|Z| >= ", z_threshold, ")"))
+  labs(
+    x     = "Degree k (log scale)",
+    y     = "P(k) (log scale)",
+    title = paste0("Differential network degree distribution (|Z| >= ", z_threshold, ")")
+  )
 
 p_diff_degree
 save_plot(p_diff_degree, "task4_diff_degree_distribution", width = 5, height = 4)
 ```
 
+The log–log degree plot visually confirms departure from a strict power-law line across the full degree range, showing a relatively flat distribution at low-to-moderate degrees (k < 20) and a narrowing tail toward high-degree differential hubs.
+
+# Signed Differential Subnetworks and Hubs
+
+Decomposing differential edges into gained/strengthened (`Z >= z_threshold`) and lost/inverted (`Z <= -z_threshold`) co-expression subnetworks distinguishes hubs driven by cancer-specific co-expression gains from hubs dominated by loss of normal tissue coordination.
+
 ```{r diff_signed_subnetworks}
 find_hubs <- function(g, fraction = hub_fraction) {
-  k <- degree(g)
+  k      <- degree(g)
   cutoff <- quantile(k[k > 0], 1 - fraction)
   sort(k[k >= cutoff], decreasing = TRUE)
 }
@@ -157,21 +227,25 @@ hubs_pos  <- find_hubs(g_diff_pos)
 hubs_neg  <- find_hubs(g_diff_neg)
 hubs_diff <- find_hubs(g_diff)
 
-cat("Positive subnetwork (Z >=", z_threshold, ") -> edges:", ecount(g_diff_pos),
-    "| hubs:", length(hubs_pos), "\n",
-    "Negative subnetwork (Z <=", -z_threshold, ") -> edges:", ecount(g_diff_neg),
-    "| hubs:", length(hubs_neg),
-    "| overlap:", length(intersect(names(hubs_pos), names(hubs_neg))), "\n")
+cat(
+  "Positive subnetwork (Z >=", z_threshold, ") -> edges:", ecount(g_diff_pos),
+  "| hubs:", length(hubs_pos), "\n",
+  "Negative subnetwork (Z <=", -z_threshold, ") -> edges:", ecount(g_diff_neg),
+  "| hubs:", length(hubs_neg),
+  "| overlap:", length(intersect(names(hubs_pos), names(hubs_neg))), "\n"
+)
 ```
+
+Decomposing differential links by sign reveals 3,675 positive edges (Z >= 3, 27 hubs) and 4,082 negative edges (Z <= -3, 29 hubs), with only 4 overlapping hubs—indicating that hubs of gained tumor co-expression and hubs of lost/inverted normal co-expression are largely distinct.
 
 ```{r diff_signed_hub_table}
 signed_hub_table <- data.frame(
-  gene_id = union(names(hubs_pos), names(hubs_neg)),
+  gene_id          = union(names(hubs_pos), names(hubs_neg)),
   stringsAsFactors = FALSE
 ) %>%
-  mutate(
+  dplyr::mutate(
     gene_name    = gene_symbol[gene_id],
-    hub_role     = case_when(
+    hub_role     = dplyr::case_when(
       gene_id %in% names(hubs_pos) & gene_id %in% names(hubs_neg) ~ "both",
       gene_id %in% names(hubs_pos) ~ "positive_only",
       TRUE ~ "negative_only"
@@ -180,8 +254,134 @@ signed_hub_table <- data.frame(
     deg_neg      = degree(g_diff_neg)[gene_id],
     in_diff_hubs = gene_id %in% names(hubs_diff)
   ) %>%
-  left_join(degs %>% select(gene_id, log2FoldChange, status), by = "gene_id") %>%
-  arrange(hub_role, desc(deg_pos), desc(deg_neg))
+  dplyr::left_join(degs %>% dplyr::select(gene_id, log2FoldChange, status), by = "gene_id") %>%
+  dplyr::arrange(hub_role, dplyr::desc(deg_pos), dplyr::desc(deg_neg))
 
 signed_hub_table
+table(signed_hub_table$hub_role, signed_hub_table$status)
+table(signed_hub_table$hub_role, signed_hub_table$in_diff_hubs)
 ```
+
+Up-regulated genes (negative_only hubs, 24/25) lose or invert normal co-expression partnerships (Z <= -3) as aberrant tumor cues and heterogeneity disrupt normal coordination, whereas down-regulated genes (positive_only hubs, 21/23) gain more positive co-expression (Z >= 3) as suppressed tissue programs shift together across tumors.
+
+# Comparison with Task 3 Hubs
+
+We compare the top-5% hubs from the differential co-expression network (overall `hubs_diff`, positive `hubs_pos`, and negative `hubs_neg`) against the condition-specific hubs identified in Task 3 (`hubs_cancer`, `hubs_normal`, `cancer_only_hubs`, and `normal_only_hubs`) to see whether differential rewiring hubs match static condition hubs or represent distinct genes.
+
+```{r compare_task4_task3_hubs}
+# Compute Jaccard similarity between two gene ID sets
+calc_jaccard <- function(set_a, set_b) {
+  union_len <- length(union(set_a, set_b))
+  if (union_len == 0) {
+    return(0)
+  }
+  length(intersect(set_a, set_b)) / union_len
+}
+
+# All 52 genes that are top-5% hubs in either the positive or negative subnetwork
+signed_all_hubs <- signed_hub_table$gene_id
+
+# Task 4 hub sets (overall, positive, negative, and union of signed hubs)
+task4_hub_sets <- list(
+  diff_all   = names(hubs_diff),
+  diff_pos   = names(hubs_pos),
+  diff_neg   = names(hubs_neg),
+  signed_all = signed_all_hubs
+)
+
+# Condition-specific Task 3 hub sets (zero overlap between cancer and normal)
+task3_hub_sets <- list(
+  t3_cancer = names(hubs_cancer),
+  t3_normal = names(hubs_normal)
+)
+
+# Compare each Task 4 hub set against each Task 3 hub set
+t3_t4_hub_overlap <- dplyr::bind_rows(lapply(names(task4_hub_sets), function(t4_name) {
+  dplyr::bind_rows(lapply(names(task3_hub_sets), function(t3_name) {
+    a      <- task4_hub_sets[[t4_name]]
+    b      <- task3_hub_sets[[t3_name]]
+    shared <- intersect(a, b)
+
+    data.frame(
+      task4_hub_set = t4_name,
+      task3_hub_set = t3_name,
+      n_task4       = length(a),
+      n_task3       = length(b),
+      overlap       = length(shared),
+      jaccard       = round(calc_jaccard(a, b), 3),
+      shared_genes  = paste(sort(unname(gene_symbol[shared])), collapse = ", "),
+      stringsAsFactors = FALSE
+    )
+  }))
+}))
+
+t3_t4_hub_overlap
+```
+
+**Key finding (`17 / 28` normal hubs):** A clear majority of normal-network hubs (`17` of `28`, `60.7%`; Jaccard `0.270`) belong to the `52` signed rewiring hubs (`signed_all`), compared with only `7` of `27` (`25.9%`; Jaccard `0.097`) for cancer hubs. Specifically, `13` normal hubs rewire negatively (`diff_neg`), `7` rewire positively (`diff_pos`), and `3` belong to both signed subnetworks (`13 + 7 - 17 = 3`), whereas `diff_neg` shares `0` hubs with cancer hubs. This shows that the core hubs of normal prostate co-expression are heavily rewired in tumors—predominantly through loss or inversion of normal correlations (`Z <= -3`)—rather than remaining static.
+
+# Triple-Intersection Hubs (`Normal`, `diff_pos`, `diff_neg`)
+
+We inspect the 3 genes that appear simultaneously as hubs in the Task 3 normal network (`hubs_normal`) and in both signed Task 4 subnetworks (`hubs_pos`, `Z >= 3`; `hubs_neg`, `Z <= -3`), alongside their Task 2 differential expression and overall differential hub status (`hubs_diff`, `|Z| >= 3`).[cite: 35]
+
+```{r hubs_in_normal_pos_neg}
+# Genes present simultaneously in Task 3 normal hubs, Task 4 positive hubs, and Task 4 negative hubs
+triple_hub_ids <- Reduce(
+  intersect,
+  list(names(hubs_normal), names(hubs_pos), names(hubs_neg))
+)
+
+hubs_normal_pos_neg <- data.frame(
+  gene_id      = triple_hub_ids,
+  gene_name    = unname(gene_symbol[triple_hub_ids]),
+  deg_normal   = as.integer(hubs_normal[triple_hub_ids]),
+  deg_diff_pos = as.integer(hubs_pos[triple_hub_ids]),
+  deg_diff_neg = as.integer(hubs_neg[triple_hub_ids]),
+  in_diff_all  = triple_hub_ids %in% names(hubs_diff),
+  stringsAsFactors = FALSE
+) %>%
+  dplyr::left_join(
+    degs %>% dplyr::select(gene_id, log2FoldChange, padj, status),
+    by = "gene_id"
+  ) %>%
+  dplyr::arrange(dplyr::desc(deg_diff_pos + deg_diff_neg))
+
+hubs_normal_pos_neg
+```
+
+Unlike KLK15, which is linked to prostate cancer (Yousef et al., 2001), and TRGV9, which relates to an immune biological process in cancer including prostate tumors (Tosolini et al., 2017), AL358334.2 (ENSG00000258711) does not appear in dedicated prostate cancer studies, even in TCGA co-expression analyses of prostate cancer lncRNAs (Gong & Ning, 2020), pointing to it as a novel candidate hub in our TCGA-PRAD results.
+
+# Save Task 4 Results
+
+We save the Task 4 summary tables as CSV files in `results/` and bundle the differential graphs and hub objects into `data/` for downstream use.
+
+```{r save_task4_results}
+dir.create(results_dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(data_dir, showWarnings = FALSE, recursive = TRUE)
+
+write.csv(signed_hub_table, results_path("task4_signed_hubs.csv"), row.names = FALSE)
+write.csv(t3_t4_hub_overlap, results_path("task4_t3_t4_hub_overlap.csv"), row.names = FALSE)
+write.csv(hubs_normal_pos_neg, results_path("task4_triple_hubs.csv"), row.names = FALSE)
+
+task4_res <- list(
+  z_threshold         = z_threshold,
+  z_diff              = z_diff,
+  g_diff              = g_diff,
+  g_diff_pos          = g_diff_pos,
+  g_diff_neg          = g_diff_neg,
+  hubs_diff           = hubs_diff,
+  hubs_pos            = hubs_pos,
+  hubs_neg            = hubs_neg,
+  signed_hub_table    = signed_hub_table,
+  t3_t4_hub_overlap   = t3_t4_hub_overlap,
+  hubs_normal_pos_neg = hubs_normal_pos_neg
+)
+
+saveRDS(task4_res, data_path("task4_diff_networks.rds"))
+```
+
+# References
+
+* Gong, X., & Ning, B. (2020). Five lncRNAs Associated With Prostate Cancer Prognosis Identified by Coexpression Network Analysis. *Technology in Cancer Research & Treatment*, 19, 1533033820963578. https://doi.org/10.1177/1533033820963578
+* Tosolini, M., Pont, F., Poupot, M., Vergez, F., Nicolau-Travers, M.-L., Vermijlen, D., Sarry, J.-E., Dieli, F., & Fournié, J.-J. (2017). Assessment of tumor-infiltrating TCRV$\gamma$9V$\delta$2 $\gamma\delta$ lymphocyte abundance by deconvolution of human cancers microarrays. *OncoImmunology*, 6(3), e1284723. https://doi.org/10.1080/2162402X.2017.1284723
+* Yousef, G. M., Scorilas, A., Jung, K., Ashworth, L. K., & Diamandis, E. P. (2001). Molecular cloning of the human kallikrein 15 gene (KLK15). Up-regulation in prostate cancer. *Journal of Biological Chemistry*, 276(1), 53–61. https://doi.org/10.1074/jbc.M005432200

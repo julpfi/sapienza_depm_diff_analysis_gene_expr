@@ -14,11 +14,9 @@ knitr::opts_chunk$set(
 )
 ```
 
-
 # Setup
 
-- `config.R`: project settings, paths, parameters, colors, ggplot theme
-- Packages are installed in `01_data_preparation.Rmd`; here they are only checked and loaded
+Shared project settings, paths, thresholds, and color palettes are loaded from `config.R`, and all packages installed in `01_data_preparation.Rmd` are verified and attached.
 
 ```{r config}
 source("config.R")
@@ -26,31 +24,26 @@ check_and_load_packages(required_packages)
 set.seed(random_seed)
 ```
 
-
 # Load Data
 
-Paired cohort from `01_data_preparation.Rmd`: raw counts, sample metadata, gene annotation.
+We load the matched tumor–normal `SummarizedExperiment` (`paired_se`) assembled in `01_data_preparation.Rmd`, containing raw unstranded STAR counts, sample metadata, and Ensembl/HGNC gene annotations across 52 paired patients (104 samples).
 
 ```{r load_data}
 paired_se <- readRDS(data_path("paired_se.rds"))
 
-genes <- as.data.frame(rowData(paired_se))   # gene_id, gene_name, gene_type
+genes <- as.data.frame(SummarizedExperiment::rowData(paired_se))   # gene_id, gene_name, gene_type
 
 dim(paired_se)
 table(paired_se$condition)
 ```
 
-
 # DESeq2 Pipeline
 
-- Input: **raw counts** (Negative Binomial model needs counts)
-- Paired design `~ patient + condition`: each patient is their own control; age and plate are constant within a patient and therefore absorbed
-- Reference level: `normal` -> fold changes are cancer vs normal
+Differential expression is modeled on **raw counts** with `DESeq2` using the paired Negative Binomial generalized linear model `~ patient + condition`. Including `patient` treats each donor as their own baseline control, absorbing patient-invariant covariates such as age at diagnosis and sequencing plate, while `normal` serves as the reference level so positive fold changes reflect up-regulation in `cancer` versus `normal` prostate tissue.
 
-## Low Expression Filter
+## Low-Expression Filter
 
-- Genes with very few reads are mostly noise -> unstable estimates, more multiple testing
-- Keep genes with >= 10 reads in >= 10 samples
+Weakly expressed features dominated by Poisson sampling noise yield unstable fold-change estimates and inflate the multiple-testing burden. We retain genes with at least 10 raw reads in at least 10 samples prior to model fitting.
 
 ```{r filter_low_expression}
 dds <- DESeqDataSet(paired_se, design = ~ patient + condition)
@@ -61,15 +54,13 @@ dds  <- dds[keep, ]
 cat("Genes before filter:", length(keep), "| after filter:", nrow(dds), "\n")
 ```
 
-## Normalization, Dispersion and Test
+## Normalization, Dispersion, and Wald Test
 
-`DESeq()` runs three steps:
+`DESeq()` executes three sequential steps:
 
-1. `estimateSizeFactors()` -> normalization (median-of-ratios), one size factor per sample
-2. `estimateDispersions()` -> gene-wise variability (mean-variance relationship)
-3. `nbinomWaldTest()` -> Negative Binomial GLM per gene, Wald test on `condition`
-
-P-values are corrected for multiple testing with Benjamini-Hochberg (FDR) -> `padj`.
+1. `estimateSizeFactors()`: median-of-ratios library-size normalization across samples
+2. `estimateDispersions()`: empirical Bayes shrinkage of gene-wise Negative Binomial dispersion around the mean–dispersion trend
+3. `nbinomWaldTest()`: gene-wise Negative Binomial GLM fit and Wald test for the `condition` (`cancer` vs. `normal`) contrast, with Benjamini–Hochberg (`BH`) false discovery rate control (`padj`)
 
 ```{r cached_deseq}
 # Load cached DESeq2 fit if available (set force_deseq <- TRUE in config.R to recompute)
@@ -87,36 +78,38 @@ summary(sizeFactors(dds))
 head(res_df[, c("log2FoldChange", "pvalue", "padj")])
 ```
 
-
 # Threshold Selection
 
-- Task: padj <= 0.05 and |FC| >= 1.2 (i.e. |log2FC| >= 0.263) -> "hundreds of genes"
-- Number of DEGs for a grid of thresholds -> choose thresholds giving hundreds of genes
+Permissive cutoffs (`padj <= 0.05` and $|\text{FC}| \ge 1.2$, i.e. $|\log_2\text{FC}| \ge 0.263$) yield thousands of differentially expressed transcripts in a well-powered 52-pair cohort. To isolate a focused core of hundreds of strongly dysregulated genes suitable for downstream co-expression network inference, we evaluate DEG counts across a grid of FDR (`padj`) and $|\log_2\text{FC}|$ thresholds.
 
 ```{r threshold_grid}
 padj_grid <- c(0.05, 0.01, 0.001)
-fc_grid   <- log2(c(1.2, 1.5, 2, 3, 3.6, 4))   # fold change -> log2 scale
+fc_grid   <- log2(c(1.2, 1.5, 2, 3, 3.6, 4))
 
-# rows = padj thresholds, columns = log2FC thresholds
-z_mat <- sapply(fc_grid, function(fc)
-  sapply(padj_grid, function(p)
-    sum(res_df$padj <= p & abs(res_df$log2FoldChange) >= fc, na.rm = TRUE)))
+# Rows = padj thresholds, columns = log2FC thresholds
+z_mat <- sapply(fc_grid, function(fc) {
+  sapply(padj_grid, function(p) {
+    sum(res_df$padj <= p & abs(res_df$log2FoldChange) >= fc, na.rm = TRUE)
+  })
+})
 
-# long format: padj varies fastest, matching the column-wise order of z_mat
+# Long format matching column-wise order of z_mat
 df_grid <- expand.grid(padj = padj_grid, log2FC = fc_grid)
 df_grid$DEGs <- as.vector(z_mat)
 
-p_grid_padj_log2FC <- ggplot(df_grid, aes(x = factor(round(log2FC, 2)), y = factor(padj), fill = DEGs)) +
+p_grid_padj_log2FC <- ggplot(
+  df_grid,
+  aes(x = factor(round(log2FC, 2)), y = factor(padj), fill = DEGs)
+) +
   geom_tile(color = "white") +
   geom_text(aes(label = DEGs), color = "white", size = 3.5, fontface = "bold") +
   scale_fill_viridis_c() +
   labs(
     title = "Number of DEGs by Thresholds",
-    x = "|log2FoldChange| threshold",
-    y = "padj threshold",
-    fill = "DEGs"
+    x     = "|log2FoldChange| threshold",
+    y     = "padj threshold",
+    fill  = "DEGs"
   )
-
 
 p_grid_padj_log2FC
 save_plot(p_grid_padj_log2FC, "task2_grid_padj_log2FC", width = 7, height = 5)
@@ -142,13 +135,14 @@ cat(sprintf(
 ))
 ```
 
-Final `padj <= `r padj_thresh`` and `|log2FC| >= `r round(lfc_thresh, 4)``: **`r n_degs` DEGs** (`r n_up` up-regulated, `r n_down` down-regulated).
-
+Applying `padj <= `r padj_thresh`` and `|log2FC| >= `r round(lfc_thresh, 4)`` (at least a 4-fold change) selects **`r n_degs` DEGs** (`r n_up` up-regulated and `r n_down` down-regulated in cancer relative to normal prostate tissue).
 
 # DEGs and Volcano Plot
 
+Genes with valid test statistics are classified into `Up-regulated`, `Down-regulated`, and `Not Significant` groups to visualize effect size (`log2FoldChange`) against statistical significance (`-log10(padj)`).
+
 ```{r classify_degs}
-# remove NAs (genes excluded by DESeq2's outlier / independent filtering) and classify
+# Exclude genes with NA statistics from independent/outlier filtering and classify
 volcano_df <- res_df[!is.na(res_df$padj) & !is.na(res_df$log2FoldChange), ]
 
 volcano_df$status <- "Not Significant"
@@ -164,7 +158,7 @@ table(volcano_df$status)
 ```
 
 ```{r volcano_plot, fig.width=7, fig.height=6}
-# padj == 0 would give Inf on the y-axis -> replace by smallest non-zero value
+# Floor exact zero padj values at the smallest non-zero value to avoid Inf on -log10 scale
 min_nonzero_padj <- min(volcano_df$padj[volcano_df$padj > 0])
 volcano_df$neg_log10_padj <- -log10(pmax(volcano_df$padj, min_nonzero_padj))
 
@@ -174,27 +168,23 @@ p_volcano <- ggplot(volcano_df, aes(x = log2FoldChange, y = neg_log10_padj, colo
   geom_vline(xintercept = c(-lfc_thresh, lfc_thresh), linetype = "dashed", color = "black") +
   geom_hline(yintercept = -log10(padj_thresh), linetype = "dashed", color = "black") +
   labs(
-    title = "Volcano Plot (Cancer vs Normal)",
-    subtitle = paste0("Thresholds: padj <= ", padj_thresh, ", |log2FC| >= ", lfc_thresh,
-                      " (", nrow(degs_df), " DEGs)"),
-    x = "log2(Fold Change)",
-    y = "-log10(adjusted p-value)",
+    title    = "Volcano Plot (Cancer vs Normal)",
+    subtitle = paste0(
+      "Thresholds: padj <= ", padj_thresh, ", |log2FC| >= ", lfc_thresh,
+      " (", nrow(degs_df), " DEGs)"
+    ),
+    x     = "log2(Fold Change)",
+    y     = "-log10(adjusted p-value)",
     color = "Regulation"
   )
 
 p_volcano
-
 save_plot(p_volcano, paste0("task2_volcano_plot_log2FC_", lfc_thresh), width = 7, height = 6)
 ```
 
-
-
 ## Minus-Average Plot
 
-- DE = change between conditions(not the expression level)
-- x: mean normalized expression (all samples)
-- y: log2 fold change
-- DEGs occur at all expression levels -> they are not the low/high end of the expression distribution
+Plotting `log2FoldChange` against mean normalized expression (`baseMean`) verifies normalization centering around zero fold change and confirms that both up-regulated and down-regulated DEGs span a wide range of baseline expression levels rather than arising solely from low-abundance transcripts.
 
 ```{r minus_average_plot, fig.width=7, fig.height=5}
 ma_df <- res_df[!is.na(res_df$baseMean) & res_df$baseMean > 0 & !is.na(res_df$log2FoldChange), ]
@@ -212,8 +202,8 @@ p_ma <- ggplot(ma_df, aes(x = baseMean, y = log2FoldChange, color = status)) +
   geom_hline(yintercept = c(-lfc_thresh, lfc_thresh), linetype = "dashed") +
   labs(
     title = "Minus-Average Plot (Cancer vs Normal)",
-    x = "Mean normalized expression (log scale)",
-    y = "log2(Fold Change)",
+    x     = "Mean normalized expression (log scale)",
+    y     = "log2(Fold Change)",
     color = "Regulation"
   )
 
@@ -221,64 +211,57 @@ p_ma
 save_plot(p_ma, paste0("task2_ma_plot_log2FC_", lfc_thresh), width = 7, height = 5)
 ```
 
+# Variance-Stabilized Data for Downstream Tasks
 
+Pairwise gene–gene correlation and distance analyses require homoscedastic, library-size-normalized expression values on a $\log_2$-like scale. We apply `DESeq2`'s variance-stabilizing transformation (`vst(..., blind = FALSE)`) so size factors and dispersion trends informed by the paired study design stabilize gene-wise variance without treating genuine tumor–normal differences as technical noise.
 
-
-# Variance-stabilized Data for Following Tasks
-
-- Correlations and distances need normalized and variance-stabilized values
-- VST: same filter and size factors as the DEA -> flattens the mean-variance relationship
-
-```{r vst}
-vsd <- vst(dds, blind = FALSE)  #blind=FALSE - uses the design -> real tumor/normal differences are not treated as noise
-vst_expr <- assay(vsd)   # filtered genes x 104 samples, log2-like scale
+```{r vst_transform}
+vsd      <- vst(dds, blind = FALSE)
+vst_expr <- SummarizedExperiment::assay(vsd)   # filtered genes x 104 samples
 
 dim(vst_expr)
 ```
 
 ```{r mean_sd_vst, fig.width=6, fig.height=4}
-# Check: spread should be roughly constant along the mean (flat trend line)
+# Diagnostic check: gene-wise SD should remain approximately flat across mean expression ranks
 vst_sd_df <- data.frame(
   rank_mean = rank(rowMeans(vst_expr)),
-  sd = apply(vst_expr, 1, sd)
+  sd        = apply(vst_expr, 1, sd)
 )
 
 p_vst_sd <- ggplot(vst_sd_df, aes(x = rank_mean, y = sd)) +
   geom_point(
     color = color_palette[["primary"]],
     alpha = 0.2,
-    size = 0.8
+    size  = 0.8
   ) +
   geom_smooth(
-    method = "loess",
-    se = FALSE,
-    color = color_palette[["tertiary"]],
+    method    = "loess",
+    se        = FALSE,
+    color     = color_palette[["tertiary"]],
     linewidth = 1.2
   ) +
   labs(
     title = "VST: mean-SD relationship",
-    x = "Rank of gene mean expression (low to high)",
-    y = "Standard deviation across samples"
+    x     = "Rank of gene mean expression (low to high)",
+    y     = "Standard deviation across samples"
   )
 
 p_vst_sd
 save_plot(p_vst_sd, "task2_vst_mean_sd")
 ```
 
-
-
 # Save Results
 
-- DEG table -> `results/` (small, part of the results)
-- VST matrix -> `data/` (input for Tasks 3-5)
+The selected DEG summary table (`degs.csv`) is exported to `results/`, and the full filtered variance-stabilized expression matrix (`vst.rds`) is saved to `data/` as the shared expression background and node-expression input for Tasks 3–5.
 
 ```{r save_results}
 degs_out <- data.frame(
-  gene_id = deg_ids,
-  gene_name = genes[deg_ids, "gene_name"],
+  gene_id        = deg_ids,
+  gene_name      = genes[deg_ids, "gene_name"],
   log2FoldChange = degs_df$log2FoldChange,
-  padj = degs_df$padj,
-  status = degs_df$status
+  padj           = degs_df$padj,
+  status         = degs_df$status
 )
 
 write.csv(degs_out, results_path("degs.csv"), row.names = FALSE)
