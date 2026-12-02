@@ -351,6 +351,245 @@ hubs_normal_pos_neg
 
 Unlike KLK15, which is linked to prostate cancer (Yousef et al., 2001), and TRGV9, which relates to an immune biological process in cancer including prostate tumors (Tosolini et al., 2017), AL358334.2 (ENSG00000258711) does not appear in dedicated prostate cancer studies, even in TCGA co-expression analyses of prostate cancer lncRNAs (Gong & Ning, 2020), pointing to it as a novel candidate hub in our TCGA-PRAD results.
 
+# Multi-State Hub Subnetwork (Normal, Cancer, Differential)
+
+We visualize the same compact subnetwork around the top differential hub (and its top $\vert{}Z\vert{}$ neighbors) across Normal ($\rho$), Cancer ($\rho$), and Differential ($Z$) using a shared connection-driven layout (layout_with_fr()) so node positions reflect neighbor-to-neighbor structure rather than a circle.
+
+```{r diff_top_hub_3panel_subnetwork_plot, fig.width=15, fig.height=5.2}
+# Focal subnetwork: top differential hub + top 15 neighbors ranked by |Z| with the top hub
+top_hub_id   <- names(hubs_diff)[1]
+top_hub_name <- unname(gene_symbol[top_hub_id])
+
+all_nbr_ids <- names(igraph::neighbors(g_diff, top_hub_id))
+top_k       <- min(15L, length(all_nbr_ids))
+z_with_top  <- abs(z_diff[top_hub_id, all_nbr_ids])
+nbr_ids     <- names(sort(z_with_top, decreasing = TRUE))[seq_len(top_k)]
+sub_ids     <- unique(c(top_hub_id, nbr_ids))
+
+# Induced subnetwork on sub_ids with edge weights given by |Z_ij|
+g_sub_layout <- igraph::induced_subgraph(g_diff, vids = sub_ids)
+ends_mat     <- igraph::ends(g_sub_layout, igraph::E(g_sub_layout), names = TRUE)
+edge_w_lay   <- abs(mapply(function(u, v) z_diff[u, v], ends_mat[, 1], ends_mat[, 2]))
+
+set.seed(random_seed)
+coords <- igraph::layout_with_fr(g_sub_layout, weights = edge_w_lay, niter = 1000)
+rownames(coords) <- igraph::V(g_sub_layout)$name
+
+deg_status_lookup <- setNames(degs$status, degs$gene_id)
+
+node_pos <- data.frame(
+  gene_id   = sub_ids,
+  gene_name = unname(gene_symbol[sub_ids]),
+  x         = coords[sub_ids, 1],
+  y         = coords[sub_ids, 2],
+  is_top    = sub_ids == top_hub_id,
+  de_status = ifelse(
+    sub_ids == top_hub_id,
+    "Top diff hub",
+    as.character(deg_status_lookup[sub_ids])
+  ),
+  stringsAsFactors = FALSE
+)
+
+top_hub_col <- if ("accent" %in% names(color_palette)) {
+  color_palette[["accent"]]
+} else {
+  color_palette[["tertiary"]]
+}
+
+node_fill_vals <- c(
+  "Top diff hub"   = top_hub_col,
+  "Up-regulated"   = regulation_colors[["Up-regulated"]],
+  "Down-regulated" = regulation_colors[["Down-regulated"]]
+)
+
+make_sub_edges <- function(mat, ids, cutoff, mode = c("abs", "signed_pos", "signed_neg")) {
+  mode  <- match.arg(mode)
+  sub_m <- mat[ids, ids, drop = FALSE]
+  idx   <- which(upper.tri(sub_m), arr.ind = TRUE)
+  vals  <- sub_m[idx]
+
+  keep <- switch(
+    mode,
+    abs        = abs(vals) >= cutoff,
+    signed_pos = vals >= cutoff,
+    signed_neg = vals <= -cutoff
+  )
+  idx  <- idx[keep, , drop = FALSE]
+  vals <- vals[keep]
+
+  if (nrow(idx) == 0) {
+    return(data.frame(
+      from = character(0), to = character(0), val = numeric(0),
+      x = numeric(0), y = numeric(0), x_end = numeric(0), y_end = numeric(0),
+      stringsAsFactors = FALSE
+    ))
+  }
+
+  data.frame(
+    from  = ids[idx[, 1]],
+    to    = ids[idx[, 2]],
+    val   = vals,
+    x     = node_pos$x[idx[, 1]],
+    y     = node_pos$y[idx[, 1]],
+    x_end = node_pos$x[idx[, 2]],
+    y_end = node_pos$y[idx[, 2]],
+    stringsAsFactors = FALSE
+  )
+}
+
+build_state_panel <- function(edge_df, panel_title, edge_col, width_range = c(0.4, 2.0)) {
+  edge_df <- edge_df %>%
+    dplyr::mutate(
+      mag         = abs(val),
+      touches_top = (from == top_hub_id | to == top_hub_id)
+    )
+
+  ggplot() +
+    geom_segment(
+      data = dplyr::filter(edge_df, !touches_top),
+      aes(x = x, y = y, xend = x_end, yend = y_end, linewidth = mag),
+      color = edge_col,
+      alpha = 0.35
+    ) +
+    geom_segment(
+      data = dplyr::filter(edge_df, touches_top),
+      aes(x = x, y = y, xend = x_end, yend = y_end, linewidth = mag),
+      color = edge_col,
+      alpha = 0.85
+    ) +
+    scale_linewidth_continuous(range = width_range, guide = "none") +
+    geom_point(
+      data = dplyr::filter(node_pos, !is_top),
+      aes(x = x, y = y, fill = de_status),
+      shape = 21,
+      size = 4.2,
+      color = "grey25",
+      stroke = 0.6
+    ) +
+    geom_point(
+      data = dplyr::filter(node_pos, is_top),
+      aes(x = x, y = y, fill = de_status),
+      shape = 21,
+      size = 7.2,
+      color = "black",
+      stroke = 1.1
+    ) +
+    scale_fill_manual(values = node_fill_vals, name = "Node status") +
+    geom_text(
+      data = node_pos,
+      aes(x = x, y = y, label = gene_name),
+      size = ifelse(node_pos$is_top, 3.2, 2.5),
+      fontface = ifelse(node_pos$is_top, "bold", "plain"),
+      vjust = -1.15,
+      color = "black",
+      check_overlap = TRUE
+    ) +
+    labs(title = panel_title, x = NULL, y = NULL) +
+    guides(fill = guide_legend(override.aes = list(size = 4))) +
+    theme_project() +
+    theme(
+      axis.text  = element_blank(),
+      axis.ticks = element_blank(),
+      panel.grid = element_blank()
+    )
+}
+
+edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, mode = "abs")
+edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, mode = "abs")
+
+edges_diff_pos_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, mode = "signed_pos") %>%
+  dplyr::mutate(rewire_dir = "Gained/strengthened (Z >= 3)")
+edges_diff_neg_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, mode = "signed_neg") %>%
+  dplyr::mutate(rewire_dir = "Lost/inverted (Z <= -3)")
+edges_diff_sub <- dplyr::bind_rows(edges_diff_pos_sub, edges_diff_neg_sub)
+
+p_sub_norm <- build_state_panel(
+  edges_norm_sub,
+  panel_title = paste0("Normal (|rho| >= ", cor_threshold, ")"),
+  edge_col    = condition_colors[["normal"]]
+)
+
+p_sub_canc <- build_state_panel(
+  edges_canc_sub,
+  panel_title = paste0("Cancer (|rho| >= ", cor_threshold, ")"),
+  edge_col    = condition_colors[["cancer"]]
+)
+
+p_sub_diff <- ggplot() +
+  geom_segment(
+    data = edges_diff_sub %>% dplyr::filter(from != top_hub_id & to != top_hub_id),
+    aes(x = x, y = y, xend = x_end, yend = y_end, color = rewire_dir, linewidth = abs(val)),
+    alpha = 0.35
+  ) +
+  geom_segment(
+    data = edges_diff_sub %>% dplyr::filter(from == top_hub_id | to == top_hub_id),
+    aes(x = x, y = y, xend = x_end, yend = y_end, color = rewire_dir, linewidth = abs(val)),
+    alpha = 0.85
+  ) +
+  scale_color_manual(
+    values = c(
+      "Gained/strengthened (Z >= 3)" = condition_colors[["cancer"]],
+      "Lost/inverted (Z <= -3)"      = condition_colors[["normal"]]
+    ),
+    name = "Differential edge"
+  ) +
+  scale_linewidth_continuous(range = c(0.4, 2.0), guide = "none") +
+  geom_point(
+    data = dplyr::filter(node_pos, !is_top),
+    aes(x = x, y = y, fill = de_status),
+    shape = 21,
+    size = 4.2,
+    color = "grey25",
+    stroke = 0.6
+  ) +
+  geom_point(
+    data = dplyr::filter(node_pos, is_top),
+    aes(x = x, y = y, fill = de_status),
+    shape = 21,
+    size = 7.2,
+    color = "black",
+    stroke = 1.1
+  ) +
+  scale_fill_manual(values = node_fill_vals, name = "Node status") +
+  geom_text(
+    data = node_pos,
+    aes(x = x, y = y, label = gene_name),
+    size = ifelse(node_pos$is_top, 3.2, 2.5),
+    fontface = ifelse(node_pos$is_top, "bold", "plain"),
+    vjust = -1.15,
+    color = "black",
+    check_overlap = TRUE
+  ) +
+  labs(title = paste0("Differential (|Z| >= ", z_threshold, ")"), x = NULL, y = NULL) +
+  guides(
+    fill  = guide_legend(override.aes = list(size = 4)),
+    color = guide_legend(override.aes = list(linewidth = 1.3, alpha = 1))
+  ) +
+  theme_project() +
+  theme(
+    axis.text  = element_blank(),
+    axis.ticks = element_blank(),
+    panel.grid = element_blank()
+  )
+
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  p_3panel_sub <- (p_sub_norm | p_sub_canc | p_sub_diff) +
+    patchwork::plot_layout(guides = "collect") &
+    theme(legend.position = "bottom")
+  print(p_3panel_sub)
+  save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2)
+} else {
+  print(p_sub_norm)
+  print(p_sub_canc)
+  print(p_sub_diff)
+}
+```
+
+Across the three network states, the local subnetwork around the highest-degree differential hub, AL358334.2 ($k = 177$ in g_diff), shifts from a densely co-expressed module in Normal prostate tissue ($\vert{}\rho\vert{} \ge 0.5$) to a sparse, largely disconnected set of nodes in Cancer ($\vert{}\rho\vert{} \ge 0.5$), producing a clear split in the Differential network ($\vert{}Z\vert{} \ge 3$). In that rewired neighborhood, AL358334.2 loses normal co-expression ($Z \le -3$) with down-regulated genes (CLU, SNCG, SERPINA5, CCN5, AKR1B15) while gaining positive co-expression ($Z \ge 3$) with up-regulated transcripts (DRAIC, SIM2, BEND4, B3GAT1-DT).
+
+While AL358334.2 has been reported as differentially expressed in other cancer settings—such as tongue squamous cell carcinoma (Song et al., 2019) and non-small-cell lung cancer cell lines (Maimaiti et al., 2023)—it has not yet been studied in prostate cancer, making it a novel candidate hub in our TCGA-PRAD differential co-expression analysis.
+
 # Save Task 4 Results
 
 We save the Task 4 summary tables as CSV files in `results/` and bundle the differential graphs and hub objects into `data/` for downstream use.
@@ -382,6 +621,8 @@ saveRDS(task4_res, data_path("task4_diff_networks.rds"))
 
 # References
 
-* Gong, X., & Ning, B. (2020). Five lncRNAs Associated With Prostate Cancer Prognosis Identified by Coexpression Network Analysis. *Technology in Cancer Research & Treatment*, 19, 1533033820963578. https://doi.org/10.1177/1533033820963578
-* Tosolini, M., Pont, F., Poupot, M., Vergez, F., Nicolau-Travers, M.-L., Vermijlen, D., Sarry, J.-E., Dieli, F., & Fournié, J.-J. (2017). Assessment of tumor-infiltrating TCRV$\gamma$9V$\delta$2 $\gamma\delta$ lymphocyte abundance by deconvolution of human cancers microarrays. *OncoImmunology*, 6(3), e1284723. https://doi.org/10.1080/2162402X.2017.1284723
-* Yousef, G. M., Scorilas, A., Jung, K., Ashworth, L. K., & Diamandis, E. P. (2001). Molecular cloning of the human kallikrein 15 gene (KLK15). Up-regulation in prostate cancer. *Journal of Biological Chemistry*, 276(1), 53–61. https://doi.org/10.1074/jbc.M005432200
+- Gong, X., & Ning, B. (2020). Five lncRNAs Associated With Prostate Cancer Prognosis Identified by Coexpression Network Analysis. *Technology in Cancer Research & Treatment*, 19, 1533033820963578. https://doi.org/10.1177/1533033820963578
+- Maimaiti, A., Xu, J., & Shi, L. (2023). An RNA-seq transcriptome analysis for investigating the anti-lung cancer activity of medicinal *Cuscuta chinensis* Lam plant. *British Journal of Nutrition*, 130(5), 737–749. https://doi.org/10.1017/S0007114522003865
+- Song, Y., Pan, Y., & Liu, J. (2019). Functional analysis of lncRNAs based on competitive endogenous RNA in tongue squamous cell carcinoma. *PeerJ*, 7, e6991. https://doi.org/10.7717/peerj.6991
+- Tosolini, M., Pont, F., Poupot, M., Vergez, F., Nicolau-Travers, M.-L., Vermijlen, D., Sarry, J.-E., Dieli, F., & Fournié, J.-J. (2017). Assessment of tumor-infiltrating TCRV$\gamma$9V$\delta$2 $\gamma\delta$ lymphocyte abundance by deconvolution of human cancers microarrays. *OncoImmunology*, 6(3), e1284723. https://doi.org/10.1080/2162402X.2017.1284723
+- Yousef, G. M., Scorilas, A., Jung, K., Ashworth, L. K., & Diamandis, E. P. (2001). Molecular cloning of the human kallikrein 15 gene (KLK15). Up-regulation in prostate cancer. *Journal of Biological Chemistry*, 276(1), 53–61. https://doi.org/10.1074/jbc.M005432200

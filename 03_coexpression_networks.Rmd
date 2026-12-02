@@ -694,6 +694,57 @@ In the normal network, degree correlates strongly with closeness (`0.956`), eige
 
 In cancer, degree remains aligned with closeness (`0.911`) but decouples more noticeably from eigenvector centrality (`0.758`) and betweenness (`0.611`), with moderate-degree non-hub genes such as `ARSF` and `UNC5A` ranking among the top betweenness bridges between distinct sub-networks.
 
+```{r centrality_hub_overlap}
+# Top 5% of nodes by a non-degree centrality metric (using the same hub_fraction rule)
+find_top_centrality <- function(scores, fraction = hub_fraction) {
+  scores <- scores[!is.na(scores) & scores > 0]
+  cutoff <- stats::quantile(scores, 1 - fraction, names = FALSE)
+  names(sort(scores[scores >= cutoff], decreasing = TRUE))
+}
+
+summarize_ci_overlap <- function(deg_hub_ids, ci_hub_ids, condition_label, metric_label) {
+  shared    <- intersect(deg_hub_ids, ci_hub_ids)
+  union_all <- union(deg_hub_ids, ci_hub_ids)
+  jacc      <- if (length(union_all) == 0) 0 else length(shared) / length(union_all)
+
+  data.frame(
+    condition    = condition_label,
+    centrality   = metric_label,
+    n_deg_hubs   = length(deg_hub_ids),
+    n_ci_top5    = length(ci_hub_ids),
+    n_overlap    = length(shared),
+    jaccard      = round(jacc, 3),
+    shared_genes = if (length(shared) > 0) {
+      paste(sort(unique(stats::na.omit(unname(gene_symbol[shared])))), collapse = ", ")
+    } else {
+      "none"
+    },
+    stringsAsFactors = FALSE
+  )
+}
+
+# Compare top 5% eigenvector and top 5% betweenness against degree-based hubs
+eig_c <- stats::setNames(cent_cancer$eigenvector, cent_cancer$gene_id)
+eig_n <- stats::setNames(cent_normal$eigenvector, cent_normal$gene_id)
+btw_c <- stats::setNames(cent_cancer$betweenness, cent_cancer$gene_id)
+btw_n <- stats::setNames(cent_normal$betweenness, cent_normal$gene_id)
+
+ci_hub_overlap <- dplyr::bind_rows(
+  summarize_ci_overlap(names(hubs_cancer), find_top_centrality(eig_c), "cancer", "eigenvector"),
+  summarize_ci_overlap(names(hubs_normal), find_top_centrality(eig_n), "normal", "eigenvector"),
+  summarize_ci_overlap(names(hubs_cancer), find_top_centrality(btw_c), "cancer", "betweenness"),
+  summarize_ci_overlap(names(hubs_normal), find_top_centrality(btw_n), "normal", "betweenness")
+)
+
+ci_hub_overlap
+```
+
+Comparing the top 5% of nodes by non-degree centrality against the degree-based hubs (hubs_cancer, $n = 27$; hubs_normal, $n = 28$) shows a sharp contrast between eigenvector and betweenness centrality.
+
+Eigenvector centrality closely mirrors degree hubs in both cancer (22/27 overlap with 23 top-5% eigenvector nodes; Jaccard = $0.786$) and normal tissue (24/28 overlap with 27 top-5% eigenvector nodes; Jaccard = $0.774$), indicating that high-degree hubs generally sit in well-connected, high-influence neighborhoods rather than acting as isolated high-degree nodes.
+
+By contrast, betweenness centrality shows much lower overlap with degree hubs in both cancer (4/27 overlap; Jaccard = $0.093$) and normal tissue (11/28 overlap; Jaccard = $0.275$), highlighting distinct "bridge" genes along shortest paths that are not captured by degree alone—and pointing to greater topological reorganization of shortest-path brokers in cancer.
+
 # Community Detection
 
 Because both co-expression networks exhibit small-world modularity, global statistics alone do not reveal how DEGs partition into local neighborhoods. Louvain modularity optimization identifies tightly co-expressed gene communities—reflecting shared transcriptional programs, cell-type composition, or signaling pathways—and shows how condition-specific hubs distribute across modules.
@@ -1033,6 +1084,7 @@ write.csv(degree_comparison, results_path("task3_degrees.csv"), row.names = FALS
 write.csv(cent_all, results_path("task3_centrality.csv"), row.names = FALSE)
 write.csv(comm_sizes_all, results_path("task3_community_cardinality.csv"), row.names = FALSE)
 write.csv(pathway_genes_df, results_path("task3_community_pathway_genes.csv"), row.names = FALSE)
+write.csv(ci_hub_overlap, results_path("task3_centrality_hub_overlap.csv"), row.names = FALSE)
 
 saveRDS(
   list(
