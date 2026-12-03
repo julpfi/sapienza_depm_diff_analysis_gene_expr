@@ -138,11 +138,46 @@ dim(normalTissue_geneExpression_data)
 ```
 
 ```{r get_clinical_data}
-# Retrieve patient-level clinical records from GDC
-clinical_patient_data <- TCGAbiolinks::GDCquery_clinic(
-  project = project_specifier,
-  type    = "clinical"
-)
+clinical_cache_path <- data_path("clinical.rds")
+
+if (file.exists(clinical_cache_path)) {
+  message("Loading cached clinical data: ", clinical_cache_path)
+  clinical_patient_data <- readRDS(clinical_cache_path)
+} else {
+  old_timeout <- getOption("timeout")
+  options(timeout = 120)
+  on.exit(options(timeout = old_timeout), add = TRUE)
+
+  max_attempts <- 4
+  clinical_patient_data <- NULL
+
+  for (attempt in seq_len(max_attempts)) {
+    res <- tryCatch(
+      TCGAbiolinks::GDCquery_clinic(
+        project = project_specifier,
+        type    = "clinical"
+      ),
+      error = function(e) {
+        message(sprintf(
+          "Attempt %d/%d failed: %s",
+          attempt, max_attempts, conditionMessage(e)
+        ))
+        NULL
+      }
+    )
+
+    if (!is.null(res) && nrow(res) > 0) {
+      clinical_patient_data <- res
+      saveRDS(clinical_patient_data, clinical_cache_path)
+      break
+    }
+    Sys.sleep(3 * attempt)
+  }
+
+  if (is.null(clinical_patient_data)) {
+    stop("GDCquery_clinic failed after ", max_attempts, " attempts.")
+  }
+}
 ```
 
 ```{r get_mutation_data}
