@@ -1,0 +1,4 @@
+"gene_id","gene_name","deg_normal","deg_diff_pos","deg_diff_neg","in_diff_all","log2FoldChange","padj","status"
+"ENSG00000258711.2","AL358334.2",160,111,66,TRUE,-2.11062690962325,4.21938137330037e-07,"Down-regulated"
+"ENSG00000211695.2","TRGV9",155,67,64,TRUE,3.35719926757371,1.01025581719096e-31,"Up-regulated"
+"ENSG00000174562.13","KLK15",161,43,82,TRUE,2.54138966180106,2.52143028180015e-21,"Up-regulated"

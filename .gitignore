@@ -1,5 +1,6 @@
 # Raw GDC downloads and cached data objects (large, re-creatable)
 data/GDCdata/
+data/*_GDCdata/
 GDCdata/
 data/*.rda
 data/*.rds

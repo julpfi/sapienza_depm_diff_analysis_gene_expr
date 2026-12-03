@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, and all required packages installed in `01_data_preparation.Rmd` are verified and attached.
+Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
 
 ```{r config}
 source("config.R")
@@ -26,7 +26,7 @@ set.seed(random_seed)
 
 # Load Data
 
-We load the matched cohort `SummarizedExperiment` (`paired_se`) from `01_data_preparation.Rmd` together with the variance-stabilized expression matrix (`vst_expr`, all filtered expressed genes across 104 paired samples) and the differentially expressed gene table (`degs.csv`) from `02_diff_expr_genes.Rmd`.
+We load the matched cohort `SummarizedExperiment` (`paired_se`) from `01_data_preparation.Rmd`, together with the variance-stabilized expression matrix (`vst_expr`, all filtered genes across 104 paired samples) and the DEG table (`degs.csv`) from `02_diff_expr_genes.Rmd`.
 
 ```{r load_data}
 paired_se <- readRDS(data_path("paired_se.rds"))
@@ -39,7 +39,6 @@ gene_symbol     <- setNames(
   rownames(paired_se)
 )
 
-# Verify sample alignment between VST matrix columns and metadata rows
 stopifnot(identical(colnames(vst_expr), rownames(sample_metadata)))
 
 dim(vst_expr)
@@ -48,7 +47,7 @@ table(degs$status)
 
 ## Restrict to DEGs and Split by Condition
 
-Both condition-specific co-expression networks share the exact same node set (`deg_ids`), while pairwise gene–gene correlations are estimated separately within the 52 `cancer` samples and the 52 matched `normal` samples.
+Both condition-specific co-expression networks use the same 552 DEGs (`deg_ids`) as nodes, with pairwise correlations estimated separately across the 52 `cancer` samples and the 52 matched `normal` samples.
 
 ```{r split_conditions}
 deg_ids <- degs$gene_id
@@ -69,43 +68,47 @@ cat(
 
 # Network Helper Functions
 
-Reusable helper functions construct unweighted binary adjacency matrices and undirected `igraph` objects, summarize global graph metrics, compute set overlap (Jaccard index), tabulate degree distributions, and extract top-degree hubs.
+Helper functions build binary adjacency matrices and undirected `igraph` networks, compute summary metrics, evaluate set overlap (Jaccard index), tabulate degree distributions, and extract top-degree hubs.
 
 ```{r network_helper_functions}
-# Binary adjacency: a_ij = 1 if |rho_ij| >= threshold, with zero diagonal (no self-loops)
+# Binary adjacency: a_ij = 1 if |rho_ij| >= threshold, zero diagonal (no self-loops)
 build_adjacency <- function(cor_matrix, threshold) {
   adj <- (abs(cor_matrix) >= threshold) * 1
   diag(adj) <- 0
   adj
 }
 
-# Undirected, unweighted graph from correlation matrix and hard threshold
+# Undirected, unweighted graph from a correlation matrix and hard threshold
 build_network <- function(cor_matrix, threshold) {
   graph_from_adjacency_matrix(build_adjacency(cor_matrix, threshold), mode = "undirected")
 }
 
-# Compact topological summary for threshold sweeps
+# Compact summary used in threshold sweeps
 network_summary <- function(g) {
   k <- degree(g)
   data.frame(
     edges        = ecount(g),
     density      = round(edge_density(g), 4),
     mean_degree  = round(mean(k), 2),
-    isolated     = sum(k == 0) / vcount(g),            # fraction of isolated nodes
-    components   = sum(components(g)$csize > 1),       # non-trivial connected components
+    isolated     = sum(k == 0) / vcount(g),
+    components   = sum(components(g)$csize > 1),
     lcc_fraction = round(max(components(g)$csize) / vcount(g), 4)
   )
 }
 
-# Upper-triangle entries of a symmetric matrix (each unordered gene pair once)
+# Upper triangle of a symmetric matrix (each unordered pair once)
 upper_values <- function(m) m[upper.tri(m)]
 
-# Jaccard similarity for logical vectors or character sets
+# Jaccard index for logical vectors or character/ID sets
 jaccard <- function(a, b) {
   if (is.logical(a)) {
-    sum(a & b) / sum(a | b)
+    denom <- sum(a | b)
+    if (denom == 0) return(0)
+    sum(a & b) / denom
   } else {
-    length(intersect(a, b)) / length(union(a, b))
+    denom <- length(union(a, b))
+    if (denom == 0) return(0)
+    length(intersect(a, b)) / denom
   }
 }
 
@@ -121,7 +124,7 @@ degree_distribution <- function(g, condition) {
   degree_distro
 }
 
-# Identify hubs as nodes at or above the (1 - fraction) degree quantile among connected nodes
+# Hubs = connected nodes at or above the (1 - fraction) degree quantile (ties kept)
 find_hubs <- function(g, fraction = hub_fraction) {
   k      <- degree(g)
   cutoff <- quantile(k[k > 0], 1 - fraction)
@@ -131,10 +134,10 @@ find_hubs <- function(g, fraction = hub_fraction) {
 
 # Co-expression Measure
 
-Pairwise co-expression is evaluated across variance-stabilized (`VST`) expression profiles within each tissue condition. To select a robust similarity metric before network construction, we compare linear (`Pearson`) correlation, rank-based (`Spearman`) correlation, and discretized mutual information (`MI`).
+Pairwise co-expression is computed on `VST` expression profiles within each tissue condition. Before building the final graphs, we compare linear (`Pearson`) correlation, rank (`Spearman`) correlation, and discretized mutual information (`MI`).
 
 ```{r correlations}
-# cor() correlates columns -> transpose expression matrices so genes are columns
+# cor() operates on columns -> transpose so genes are columns
 cor_all <- list(
   pearson  = list(
     cancer = cor(t(expr_cancer), method = "pearson"),
@@ -149,10 +152,10 @@ cor_all <- list(
 
 ## Pearson vs Spearman
 
-Pearson correlation measures linear association and is sensitive to extreme expression values, whereas Spearman correlation operates on within-gene ranks and captures monotonic relationships with higher robustness to outliers:
+Pearson correlation measures linear association and is sensitive to extreme values, whereas Spearman correlation operates on within-gene ranks and captures any monotonic trend:
 
-- $|\text{Pearson}| \approx |\text{Spearman}|$: predominantly linear association across samples
-- $|\text{Pearson}| \ll |\text{Spearman}|$: monotonic but non-linear relationship
+- $|\text{Pearson}| \approx |\text{Spearman}|$: mostly linear association across samples
+- $|\text{Pearson}| \ll |\text{Spearman}|$: monotonic but non-linear association
 - $|\text{Pearson}| \gg |\text{Spearman}|$: apparent linear correlation driven by a few extreme samples
 
 ```{r method_comparison}
@@ -179,12 +182,11 @@ rbind(
 )
 ```
 
-Across all DEG pairs, Pearson and Spearman correlations show strong global agreement (correlation of `0.947` in cancer and `0.934` in normal tissue; mean absolute difference of `0.053` and `0.095`), indicating that most gene pairs follow similar broad trends across samples.
+Across all DEG pairs, Pearson and Spearman correlations agree closely overall (correlation of `0.947` in cancer and `0.934` in normal tissue; mean absolute difference of `0.053` and `0.095`).
 
-However, because network edges are defined by upper-tail co-expression ($|\rho| \ge 0.5$), even moderate tail shifts or isolated sample outliers substantially alter retained links. In cancer, Pearson yields roughly 10% more edges than Spearman (`6,178` vs. `5,617`) with a `64%` edge Jaccard overlap, whereas in normal tissue Pearson produces 72% more edges (`24,803` vs. `14,413`) and edge Jaccard overlap drops to `44%`. Hub selection shifts accordingly: hub Jaccard overlap is `75%` in cancer but only `37%` in normal tissue. Relying on linear correlation therefore risks introducing edges and hubs driven by extreme observations rather than consistent rank co-expression across patients.
+Because edges are defined by the upper tail ($|\rho| \ge 0.5$), however, even a few extreme samples substantially change which links survive thresholding. In cancer, Pearson retains about 10% more edges than Spearman (`6,178` vs. `5,617`, `64%` edge Jaccard), whereas in normal tissue Pearson retains 72% more edges (`24,803` vs. `14,413`) and edge Jaccard drops to `44%`. Hub overlap follows the same pattern (`75%` in cancer vs. `37%` in normal tissue), showing that linear correlation in normal tissue pulls in many outlier-driven links and hubs.
 
 ```{r deg_pair_largest_pearson_spearman_diff}
-# Identify the DEG pair with the largest absolute discrepancy between Pearson and Spearman
 max_gap_pair <- function(condition) {
   gap  <- abs(cor_all$pearson[[condition]] - cor_all$spearman[[condition]])
   pair <- arrayInd(which.max(gap), dim(gap))
@@ -222,11 +224,11 @@ for (condition in names(max_gap)) {
 }
 ```
 
-Inspecting the DEG pair with the largest Pearson–Spearman discrepancy in each condition illustrates why linear correlation inflates edge counts. Each point represents one sample, and the dashed line shows the ordinary least-squares fit underlying Pearson correlation.
+Plotting the DEG pair with the largest Pearson–Spearman gap in each condition shows how outliers distort Pearson correlation. Each point is one sample, and the dashed line is the ordinary least-squares fit.
 
-In cancer tissue, `PPP1R3A` and `LRTM1` exhibit a strongly positive Pearson correlation (`0.85`) but only a weak Spearman correlation (`0.16`), so the pair would be linked under Pearson but excluded under Spearman. Most tumor samples cluster near the lower VST boundary ($\approx 3.1$, corresponding to zero or near-zero counts) with no consistent association, while two high-expression samples dominate the linear slope.
+In cancer, `PPP1R3A` and `LRTM1` have a strong Pearson correlation (`0.85`) but a weak Spearman correlation (`0.16`). Most tumor samples sit near the lower VST floor ($\approx 3.1$, zero or near-zero counts) with no relationship, while two high-expression samples drive the linear fit.
 
-In normal tissue, `AC069228.1` and `AL021395.1` show a Pearson correlation of `0.70` despite a near-zero Spearman correlation (`-0.05`). Again, nearly all samples cluster at low expression without rank agreement, and a single extreme sample drives the linear fit.
+In normal tissue, `AC069228.1` and `AL021395.1` reach a Pearson correlation of `0.70` despite a near-zero Spearman correlation (`-0.05`), driven almost entirely by a single high-expression sample.
 
 ```{r edge_link_coexpression_measure}
 method_pairs <- dplyr::bind_rows(lapply(c("cancer", "normal"), function(condition) {
@@ -244,7 +246,7 @@ method_pairs$edge <- dplyr::case_when(
   TRUE ~ "no edge"
 )
 
-# Retain all edge pairs plus a random subset of non-edges for plotting efficiency
+# Keep all edge pairs plus a random subset of non-edges for fast plotting
 no_edge    <- which(method_pairs$edge == "no edge")
 plot_pairs <- method_pairs[c(
   sample(no_edge, min(20000, length(no_edge))),
@@ -280,7 +282,7 @@ p_edges <- ggplot(plot_pairs, aes(x = pearson, y = spearman, colour = edge)) +
 p_edges
 save_plot(p_edges, "task3_edge_retention", width = 9, height = 4.5)
 
-# Share of DEGs with at least one sample exceeding 4 SD from the gene mean
+# Fraction of DEGs with at least one sample > 4 SD from the gene mean
 extreme_share <- function(expr, z_cutoff) {
   z         <- (expr - rowMeans(expr)) / apply(expr, 1, sd)
   max_abs_z <- apply(abs(z), 1, max)
@@ -296,15 +298,15 @@ c(
 )
 ```
 
-Plotting all DEG pairs by their Pearson ($x$) and Spearman ($y$) correlations at $|\rho| \ge 0.5$ shows that most cancer edges are shared (`both`), accompanied by a moderate band of `Pearson only` positive links, whereas normal tissue exhibits wide `Pearson only` wings across both positive and negative correlations. `Spearman only` edges are rare in both states, and the circled points highlight the maximum-gap pairs (`PPP1R3A`–`LRTM1` in cancer and `AC069228.1`–`AL021395.1` in normal tissue).
+Comparing Pearson ($x$) and Spearman ($y$) across all DEG pairs at $|\rho| \ge 0.5$ shows that most cancer edges are shared (`both`), with a modest strip of positive `Pearson only` edges, whereas normal tissue has wide `Pearson only` wings on both positive and negative sides. `Spearman only` edges are rare in both conditions, and the circled points mark the maximum-gap pairs (`PPP1R3A`–`LRTM1` and `AC069228.1`–`AL021395.1`).
 
-Extreme sample values explain this asymmetry: `9.1%` of DEGs in cancer and `14.1%` in normal tissue contain at least one observation more than 4 standard deviations from the gene mean, compared with `~0.3%` expected under a Gaussian distribution of 52 samples. Heavy-tailed expression outliers therefore persist even after VST normalization—particularly in normal tissue—making Spearman rank correlation the more reliable co-expression estimator.
+Outlier frequency explains this pattern: `9.1%` of DEGs in cancer and `14.1%` in normal tissue have at least one sample more than 4 SD from the gene mean, versus `~0.3%` expected under a normal distribution of 52 samples. Because heavy tails persist after VST—especially in normal tissue—Spearman rank correlation is much more reliable here.
 
 ## Evaluate Mutual Information
 
 ```{r evaluate_mi}
 # Compare empirical MI against an independent gene-permutation null across bin counts
-expr_null <- apply(expr_cancer, 1, sample)   # samples x genes (genes permuted independently)
+expr_null <- apply(expr_cancer, 1, sample)   # samples x genes (each gene shuffled independently)
 
 mi_vs_null <- function(nbins) {
   mi_obs  <- upper_values(minet::build.mim(
@@ -324,7 +326,7 @@ mi_vs_null <- function(nbins) {
 dplyr::bind_rows(lapply(c(3, 5, 7), mi_vs_null))
 ```
 
-Mutual information (`MI`) with equal-frequency discretization (`3`, `5`, and `7` bins) was also benchmarked against a permutation null in which each gene's values were shuffled independently across cancer samples to remove genuine co-expression. Across all bin settings, the null median nearly matched the observed median (`0.032` vs. `0.044`, `0.166` vs. `0.182`, and `0.390` vs. `0.407`), with finite-sample bias growing rapidly with bin count and only `3.4%`–`6.1%` of pairs exceeding the 99th null percentile (versus `1%` expected by chance). At $n = 52$ samples per condition, discretized MI is dominated by estimation bias and is therefore not adopted.
+Mutual information (`MI`) with equal-frequency discretization (`3`, `5`, and `7` bins) was checked against a permutation null obtained by shuffling each gene independently across cancer samples. Across all bin counts, the null median nearly equaled the observed median (`0.032` vs. `0.044`, `0.166` vs. `0.182`, and `0.390` vs. `0.407`), with bias growing as bins increased and only `3.4%`–`6.1%` of pairs exceeding the 99th percentile of the null (`1%` expected by chance). With 52 samples per condition, empirical MI is dominated by finite-sample bias and is not used.
 
 ## Select Co-expression Measure
 
@@ -336,17 +338,17 @@ summary(upper_values(cor_cancer))
 summary(upper_values(cor_normal))
 ```
 
-Because Pearson tail edges are sensitive to heavy-tailed sample outliers (especially in normal tissue) and empirical MI suffers from severe finite-sample bias at $n = 52$, we select **Spearman rank correlation** (`cor_method = "spearman"`) for network construction.
+Since Pearson tail edges are sensitive to sample outliers and discretized MI is dominated by estimation bias at $n = 52$, we use **Spearman correlation** (`cor_method = "spearman"`) for all network analyses below.
 
 # Network Construction
 
-Each condition-specific co-expression graph is defined as an undirected, unweighted network on the 552 DEGs via hard thresholding of the Spearman correlation matrix:
+Each condition-specific network is an undirected, unweighted graph on the 552 DEGs built by hard-thresholding the Spearman correlation matrix:
 $$a_{ij} = \mathbb{I}(|\rho_{ij}| \ge \tau) \quad (i \neq j), \qquad a_{ii} = 0$$
 where edges represent strong positive or negative rank co-expression.
 
 ## Threshold Selection
 
-The correlation threshold $\tau$ governs the trade-off between network sparsity and connectedness. Starting around the reference value $\tau = 0.7$, we evaluate candidate thresholds from `0.4` to `0.9` in both tissue states to retain a sparse graph whose largest connected component (`LCC`) still encompasses the vast majority of DEGs.
+The threshold $\tau$ controls the trade-off between sparsity and connectedness. Starting around $\tau = 0.7$, we evaluate thresholds from `0.4` to `0.9` in both conditions to keep the graphs sparse while retaining most DEGs in the largest connected component (`LCC`).
 
 ```{r threshold_check}
 thresholds <- c(0.4, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9)
@@ -361,7 +363,7 @@ threshold_check <- dplyr::bind_rows(lapply(thresholds, function(tau) {
 threshold_check
 ```
 
-At $\tau = 0.7$, the cancer network is severely fragmented (`60%` isolated nodes; `LCC` covering only `18%` of DEGs), whereas $\tau = 0.4$ yields overly dense graphs (up to `20%` density in normal tissue). We select $\tau = 0.5$, the most stringent threshold at which the `LCC` retains at least `90%` of nodes in both conditions (`90%` in cancer and `95%` in normal tissue) while maintaining low to moderate edge densities (`3.7%` and `9.5%`).
+At $\tau = 0.7$, the cancer network breaks apart (`60%` isolated nodes; `LCC` covering only `18%` of DEGs), while $\tau = 0.4$ produces overly dense networks (up to `20%` density in normal tissue). We choose $\tau = 0.5$, the highest threshold at which the `LCC` contains at least `90%` of nodes in both conditions (`90%` in cancer, `95%` in normal tissue) at low-to-moderate densities (`3.7%` and `9.5%`).
 
 ```{r parameters}
 cat(
@@ -380,7 +382,7 @@ g_normal <- build_network(cor_normal, cor_threshold)
 
 ## Network Overview
 
-We first compare global topological metrics of the `cancer` and `normal` Spearman co-expression networks constructed on the 552 DEGs at $|\rho| \ge 0.5$.
+We summarize global topology for the `cancer` and `normal` Spearman networks on the 552 DEGs at $|\rho| \ge 0.5$.
 
 ```{r network_overview}
 degree_cancer <- degree(g_cancer)
@@ -408,15 +410,15 @@ t(rbind(
 ))
 ```
 
-Although both networks share the same 552 DEG nodes at $|\rho| \ge 0.5$, the normal network contains roughly 2.6 times as many edges as the cancer network (`14,413` vs. `5,617`), higher mean degree (`52.2` vs. `20.4`), and a smaller fraction of isolated genes (`4.3%` vs. `9.1%`, i.e., `24` vs. `50` nodes). Strong pairwise co-expression among DEGs is therefore markedly attenuated in prostate tumors relative to matched normal tissue.
+On the same 552 DEGs at $|\rho| \ge 0.5$, the normal network has roughly 2.6 times as many edges as the cancer network (`14,413` vs. `5,617`), higher mean degree (`52.2` vs. `20.4`), and fewer isolated nodes (`4.3%` vs. `9.1%`, i.e. `24` vs. `50` genes), pointing to a broad loss of strong pairwise co-expression in tumor tissue.
 
-Despite this global loss of edge volume in cancer, both networks remain cohesive rather than splintering into disconnected islands (`90%` of nodes in the cancer `LCC` vs. `95%` in normal tissue) and maintain high global transitivity (`0.58` and `0.51`), indicating that local modular neighborhoods and a single connected backbone persist in both states.
+Even with fewer links, the cancer network stays connected (`90%` of genes in the `LCC` vs. `95%` in normal tissue) and maintains high global clustering (`0.58` and `0.51`), so local clustered structure and a single main backbone remain intact.
 
 ## Degree Distribution and Scale-Free Check
 
-For each node $i$, degree $k_i = \sum_j a_{ij}$ counts its co-expressed partners and $P(k) = N(k) / N$ gives the empirical degree distribution. True scale-free networks follow a power-law decay $P(k) \propto k^{-\gamma}$ (typically $2 < \gamma < 3$), appearing linear on log–log axes:
+For gene $i$, degree $k_i = \sum_j a_{ij}$ counts co-expressed partners and $P(k) = N(k) / N$ is the degree distribution. Scale-free networks follow a power law $P(k) \propto k^{-\gamma}$ (typically $2 < \gamma < 3$), which is linear on log–log axes:
 $$\log_{10} P(k) = -\gamma \log_{10} k + c$$
-We evaluate scale-freeness using both ordinary least-squares regression in $\log_{10}$–$\log_{10}$ space and maximum-likelihood power-law tail fitting (`fit_power_law()`) with a Kolmogorov–Smirnov (`KS`) goodness-of-fit test ($p > 0.05$ indicates compatibility with a power law).
+We check both the log–log linear regression fit and a maximum-likelihood power-law tail fit (`fit_power_law()`) with a Kolmogorov–Smirnov (`KS`) goodness-of-fit test ($p > 0.05$ means a power law is not rejected).
 
 ```{r scale_free_check}
 check_scale_free <- function(g) {
@@ -441,7 +443,7 @@ rbind(
 )
 ```
 
-Neither network is scale-free. Log–log linear fits show shallow slopes and clear curvature ($R^2 = 0.75$, $\gamma = 0.85$ in cancer; $R^2 = 0.48$, $\gamma = 0.50$ in normal tissue), and maximum-likelihood power-law fits restricted to the upper tail (cancer: $\gamma = 4.36$ for $k \ge 46$; normal: $\gamma = 4.83$ for $k \ge 92$) are statistically rejected by the Kolmogorov–Smirnov test (`ks_p_value < 0.001` in both conditions).
+Neither network is scale-free. The log–log fits have shallow slopes and clear curvature ($R^2 = 0.75$, $\gamma = 0.85$ in cancer; $R^2 = 0.48$, $\gamma = 0.50$ in normal tissue), and the MLE tail fits (cancer: $\gamma = 4.36$ for $k \ge 46$; normal: $\gamma = 4.83$ for $k \ge 92$) are rejected by the KS test (`ks_p_value < 0.001` in both conditions).
 
 ```{r degree_distribution_plot, fig.width=8, fig.height=4}
 degree_dist <- dplyr::bind_rows(
@@ -466,11 +468,11 @@ p_degree
 save_plot(p_degree, "task3_degree_distribution", width = 8, height = 4)
 ```
 
-Log–log degree plots confirm substantial departures from a power-law line in both conditions. In cancer, points follow a downward trend at low degrees ($k \le 10$) before dispersing across higher degrees, whereas normal tissue exhibits a broad, flat plateau across intermediate-to-high degrees ($k \approx 10$–$170$) with few weakly connected genes. Rather than centering on a handful of extreme scale-free hubs, these hard-thresholded DEG networks contain broad cohorts of moderately to highly connected genes.
+The log–log plots confirm clear departures from a straight power-law line. In cancer, points follow a rough downward trend at low degrees ($k \le 10$) before spreading out at higher degrees; in normal tissue, $P(k)$ stays flat across a wide middle range ($k \approx 10$–$170$) with few low-degree nodes. Instead of a few extreme scale-free hubs, these thresholded DEG graphs contain many genes with moderate-to-high connectivity.
 
 ## Comparison with a Random Network
 
-To benchmark non-random topological organization, each observed network is compared against 10 Erdős–Rényi random graphs $G(n, m)$ with identical node and edge counts across global clustering (`transitivity`), mean shortest-path length (`mean_distance`), and maximum degree. Small-world organization is characterized by clustering far above random expectation alongside short path lengths comparable to random graphs.
+Each network is compared against 10 Erdős–Rényi random graphs $G(n, m)$ with the same node and edge counts across global clustering (`transitivity`), mean path length (`mean_distance`), and maximum degree. Small-world networks show much higher clustering than random graphs at comparable path lengths.
 
 ```{r random_comparison}
 network_stats <- function(g) {
@@ -499,11 +501,11 @@ random_comparison <- function(g, n_random = 10) {
 rbind(cancer = random_comparison(g_cancer), normal = random_comparison(g_normal))
 ```
 
-Relative to matched Erdős–Rényi graphs, both networks display higher global clustering coefficient (cancer: `0.58` vs. `0.04`; normal: `0.51` vs. `0.10`) while maintaining short average path lengths only slightly above random baselines (`3.47` vs. `2.42` in cancer; `2.40` vs. `1.91` in normal tissue). Both co-expression graphs therefore exhibit clear small-world, modular organization, and their most connected genes reach roughly 2–3 times the maximum degree expected by chance (`98` vs. `~36` in cancer; `174` vs. `~74` in normal tissue), motivating hub analysis of top-degree nodes despite the absence of strict scale-freeness.
+Compared with matched Erdős–Rényi graphs, both networks have far higher clustering (cancer: `0.58` vs. `0.04`; normal: `0.51` vs. `0.10`) alongside short average path lengths (`3.47` vs. `2.42` in cancer; `2.40` vs. `1.91` in normal tissue). Both graphs are therefore small-world and modular, and their top-degree genes reach roughly 2–3 times the maximum degree expected at random (`98` vs. `~36` in cancer; `174` vs. `~74` in normal tissue), justifying hub analysis on the top-degree tail despite the lack of strict scale-freeness.
 
 # Hubs
 
-We define condition-specific hubs operationally as the top `5%` (`hub_fraction = 0.05`) of connected nodes ($k > 0$) by degree, retaining ties at the 95th-percentile cutoff. Although classical hubs arise from power-law tails, the substantial degree excess over Erdős–Rényi null graphs supports treating these top-5% nodes as high-connectivity focal genes within each tissue state.
+We define hubs operationally as the top `5%` (`hub_fraction = 0.05`) of connected nodes ($k > 0$) by degree, keeping ties at the 95th-percentile cutoff.
 
 ```{r hubs}
 hubs_cancer <- find_hubs(g_cancer)
@@ -546,11 +548,11 @@ p_degree_ecdf
 save_plot(p_degree_ecdf, "task3_degree_ecdf", width = 7, height = 4)
 ```
 
-The empirical cumulative degree distributions highlight the density shift between conditions. The cancer curve rises steeply (median connected degree `12`, top-5% hub cutoff `k >= 72`), whereas the normal curve rises gradually (median connected degree `44`, top-5% hub cutoff `k >= 140`), requiring nearly twice as many co-expression partners to qualify as a hub in normal prostate tissue.
+The cumulative degree curves reflect the density difference between conditions: the cancer ECDF rises steeply (median connected degree `12`, hub cutoff `k >= 72`), whereas the normal curve rises much more gradually (median connected degree `44`, hub cutoff `k >= 140`), requiring nearly twice as many connections to reach the top 5% in normal tissue.
 
 ## Compare Hub Sets
 
-Comparing `hubs_cancer` and `hubs_normal` separates hubs shared across both tissue states (`common`) from state-selective hubs (`cancer only` and `normal only`), cross-referenced with Task 2 differential expression direction (`status`).
+Comparing `hubs_cancer` and `hubs_normal` separates shared hubs (`common`) from condition-specific hubs (`cancer only` and `normal only`), cross-referenced with Task 2 differential expression status.
 
 ```{r compare_hubs}
 common_hubs      <- intersect(names(hubs_cancer), names(hubs_normal))
@@ -581,18 +583,16 @@ hub_table <- data.frame(gene_id = union(names(hubs_cancer), names(hubs_normal)))
   dplyr::arrange(hub_type, dplyr::desc(degree_cancer))
 
 hub_table
-
-# Differential expression direction of condition-specific hubs
 table(hub_table$hub_type, hub_table$status)
 ```
 
-The two networks share zero top-5% hubs: all `27` cancer hubs and all `28` normal hubs are exclusive to their respective condition. Hub prominence among DEGs is therefore completely state-dependent rather than anchored by a conserved core of master regulators across normal and malignant prostate tissue.
+There is zero overlap between the two hub sets: all `27` cancer hubs and all `28` normal hubs are exclusive to one condition, showing complete turnover of top-degree genes between normal and malignant prostate tissue.
 
-Crucially, **all 27 cancer-only hubs are down-regulated**, whereas the majority of normal-only hubs (`19` of `28`) are up-regulated in cancer. High connectivity in the sparser tumor network is thus concentrated entirely among genes whose expression is suppressed in tumors, while many strongly up-regulated DEGs lose top-hub standing, defining the baseline hub sets (`hubs_cancer` and `hubs_normal`) for downstream comparison against Task 4 differential co-expression hubs.
+All **27 cancer-only hubs are down-regulated** in tumor tissue, whereas most normal-only hubs (`19` of `28`) are up-regulated in cancer. High connectivity in the sparser tumor network sits entirely among suppressed genes, while strongly up-regulated DEGs lose top-hub standing—giving the baseline hub sets (`hubs_cancer` and `hubs_normal`) compared against differential hubs in Task 4.
 
 ## Degree Change Between Conditions
 
-Plotting each DEG's degree in normal tissue against its degree in cancer distinguishes uniform density scaling from genuine rank reorganization across genes.
+Plotting each DEG's degree in normal tissue against its degree in cancer separates uniform density scaling from genuine rank changes across genes.
 
 ```{r degree_comparison_plot, fig.width=5, fig.height=5}
 degree_comparison <- data.frame(
@@ -637,11 +637,11 @@ hub_degree_ranges <- data.frame(
 hub_degree_ranges
 ```
 
-Rather than scaling down proportionally along a single diagonal, gene degrees reorganize substantially between states. Normal-only hubs (`k = 140–174` in normal tissue) collapse to low or moderate connectivity in cancer (`k = 0–53`), indicating widespread loss of coordinated co-expression partners in tumors. Conversely, cancer-only hubs (`k = 72–98` in cancer) span the full connectivity spectrum in normal tissue (`k = 0–137`, just below the normal hub cutoff of `140`), arising from a mix of newly gained tumor correlations and preserved local cohesion amidst broader network sparsification.
+Connectivity reorganizes across conditions rather than scaling down along a single line. Normal-only hubs (`k = 140–174` in normal tissue) drop to low or moderate degree in cancer (`k = 0–53`), losing most of their co-expressed partners. Cancer-only hubs (`k = 72–98` in cancer) span `k = 0–137` in normal tissue (just below the `140` normal hub cutoff), combining genes that gain new tumor links with genes that retain local cohesion as the rest of the graph thins out.
 
 # Centrality
 
-To evaluate whether degree hubs also serve as global integrators and inter-module bridges, we compare node degree against normalized betweenness, closeness (computed on the `LCC` to avoid disconnected-component distortion), and eigenvector centrality.
+To check whether degree hubs also act as global integrators and inter-module bridges, we compare degree against normalized betweenness, closeness (computed on the `LCC`), and eigenvector centrality.
 
 ```{r centrality_check}
 compute_centralities <- function(g, condition_name, hub_ids) {
@@ -649,7 +649,6 @@ compute_centralities <- function(g, condition_name, hub_ids) {
   btw <- betweenness(g, normalized = TRUE)
   eig <- eigen_centrality(g)$vector
 
-  # Compute closeness on the largest connected component
   lcc_nodes <- which(components(g)$membership == which.max(components(g)$csize))
   g_lcc     <- induced_subgraph(g, lcc_nodes)
   clo_lcc   <- closeness(g_lcc, normalized = TRUE)
@@ -683,29 +682,26 @@ cent_cor <- cent_all %>%
   )
 cent_cor
 
-# Top 5 bridge genes (highest betweenness) per condition
+# Top 5 highest-betweenness bridge genes per condition
 cent_all %>%
   dplyr::group_by(condition) %>%
   dplyr::slice_max(betweenness, n = 5) %>%
   dplyr::select(condition, gene_name, is_hub, degree, betweenness, closeness, eigenvector)
 ```
 
-In the normal network, degree correlates strongly with closeness (`0.956`), eigenvector centrality (`0.931`), and betweenness (`0.746`), and four of the top five betweenness nodes (`SIM2`, `B3GAT1-DT`, `SBSPON`, and `LINGO2`) are also top-5% degree hubs—indicating a tightly integrated core that simultaneously anchors dense neighborhoods and mediates shortest paths.
+In normal tissue, degree correlates strongly with closeness (`0.956`), eigenvector centrality (`0.931`), and betweenness (`0.746`), and four of the top five betweenness nodes (`SIM2`, `B3GAT1-DT`, `SBSPON`, and `LINGO2`) are also top-5% degree hubs—pointing to a central core that both anchors dense neighborhoods and spans shortest paths.
 
-In cancer, degree remains aligned with closeness (`0.911`) but decouples more noticeably from eigenvector centrality (`0.758`) and betweenness (`0.611`), with moderate-degree non-hub genes such as `ARSF` and `UNC5A` ranking among the top betweenness bridges between distinct sub-networks.
+In cancer, degree stays close to closeness (`0.911`) but diverges more from eigenvector centrality (`0.758`) and betweenness (`0.611`), with moderate-degree non-hubs such as `ARSF` and `UNC5A` ranking among the top betweenness bridges between sub-networks.
 
 ```{r centrality_hub_overlap}
-# Top 5% of nodes by a non-degree centrality metric (using the same hub_fraction rule)
 find_top_centrality <- function(scores, fraction = hub_fraction) {
   scores <- scores[!is.na(scores) & scores > 0]
-  cutoff <- stats::quantile(scores, 1 - fraction, names = FALSE)
+  cutoff <- quantile(scores, 1 - fraction, names = FALSE)
   names(sort(scores[scores >= cutoff], decreasing = TRUE))
 }
 
 summarize_ci_overlap <- function(deg_hub_ids, ci_hub_ids, condition_label, metric_label) {
-  shared    <- intersect(deg_hub_ids, ci_hub_ids)
-  union_all <- union(deg_hub_ids, ci_hub_ids)
-  jacc      <- if (length(union_all) == 0) 0 else length(shared) / length(union_all)
+  shared <- intersect(deg_hub_ids, ci_hub_ids)
 
   data.frame(
     condition    = condition_label,
@@ -713,9 +709,9 @@ summarize_ci_overlap <- function(deg_hub_ids, ci_hub_ids, condition_label, metri
     n_deg_hubs   = length(deg_hub_ids),
     n_ci_top5    = length(ci_hub_ids),
     n_overlap    = length(shared),
-    jaccard      = round(jacc, 3),
+    jaccard      = round(jaccard(deg_hub_ids, ci_hub_ids), 3),
     shared_genes = if (length(shared) > 0) {
-      paste(sort(unique(stats::na.omit(unname(gene_symbol[shared])))), collapse = ", ")
+      paste(sort(unique(na.omit(unname(gene_symbol[shared])))), collapse = ", ")
     } else {
       "none"
     },
@@ -723,11 +719,10 @@ summarize_ci_overlap <- function(deg_hub_ids, ci_hub_ids, condition_label, metri
   )
 }
 
-# Compare top 5% eigenvector and top 5% betweenness against degree-based hubs
-eig_c <- stats::setNames(cent_cancer$eigenvector, cent_cancer$gene_id)
-eig_n <- stats::setNames(cent_normal$eigenvector, cent_normal$gene_id)
-btw_c <- stats::setNames(cent_cancer$betweenness, cent_cancer$gene_id)
-btw_n <- stats::setNames(cent_normal$betweenness, cent_normal$gene_id)
+eig_c <- setNames(cent_cancer$eigenvector, cent_cancer$gene_id)
+eig_n <- setNames(cent_normal$eigenvector, cent_normal$gene_id)
+btw_c <- setNames(cent_cancer$betweenness, cent_cancer$gene_id)
+btw_n <- setNames(cent_normal$betweenness, cent_normal$gene_id)
 
 ci_hub_overlap <- dplyr::bind_rows(
   summarize_ci_overlap(names(hubs_cancer), find_top_centrality(eig_c), "cancer", "eigenvector"),
@@ -739,25 +734,30 @@ ci_hub_overlap <- dplyr::bind_rows(
 ci_hub_overlap
 ```
 
-Comparing the top 5% of nodes by non-degree centrality against the degree-based hubs (hubs_cancer, $n = 27$; hubs_normal, $n = 28$) shows a sharp contrast between eigenvector and betweenness centrality.
-
-Eigenvector centrality closely mirrors degree hubs in both cancer (22/27 overlap with 23 top-5% eigenvector nodes; Jaccard = $0.786$) and normal tissue (24/28 overlap with 27 top-5% eigenvector nodes; Jaccard = $0.774$), indicating that high-degree hubs generally sit in well-connected, high-influence neighborhoods rather than acting as isolated high-degree nodes.
-
-By contrast, betweenness centrality shows much lower overlap with degree hubs in both cancer (4/27 overlap; Jaccard = $0.093$) and normal tissue (11/28 overlap; Jaccard = $0.275$), highlighting distinct "bridge" genes along shortest paths that are not captured by degree alone—and pointing to greater topological reorganization of shortest-path brokers in cancer.
+Comparing the top 5% of nodes by non-degree centrality against degree hubs (`hubs_cancer`, $n = 27$; `hubs_normal`, $n = 28$) reinforces the split between local core membership and path brokerage. Eigenvector top-5% nodes overlap heavily with degree hubs in both cancer (`22/27`, Jaccard `0.786`) and normal tissue (`24/28`, Jaccard `0.774`), whereas betweenness top-5% nodes share far fewer genes with degree hubs (`4/27`, Jaccard `0.093` in cancer; `11/28`, Jaccard `0.275` in normal tissue), confirming that shortest-path bridges—especially in tumors—are largely distinct from high-degree hubs.
 
 # Community Detection
 
-Because both co-expression networks exhibit small-world modularity, global statistics alone do not reveal how DEGs partition into local neighborhoods. Louvain modularity optimization identifies tightly co-expressed gene communities—reflecting shared transcriptional programs, cell-type composition, or signaling pathways—and shows how condition-specific hubs distribute across modules.
+Because both co-expression networks are modular, global statistics alone do not show how DEGs group into local neighborhoods. We apply Louvain modularity optimization to partition connected nodes into co-expressed modules and track where condition-specific hubs fall.
 
 ```{r community_hub_ggplot, fig.width=10, fig.height=4.8}
-plot_communities_ggplot <- function(g, hub_ids, title_txt, non_hub_alpha = 0.25) {
+get_comm_object <- function(g, resolution = 1.0, seed_louvain = TRUE) {
+  if (seed_louvain) set.seed(random_seed)
   g_sub <- induced_subgraph(g, V(g)[degree(g) > 0])
-  comm  <- cluster_louvain(g_sub)
-  memb  <- factor(membership(comm))
-  n_com <- nlevels(memb)
+  comm  <- cluster_louvain(g_sub, resolution = resolution)
+  list(g_sub = g_sub, comm = comm)
+}
+
+plot_communities <- function(g, hub_ids, title_txt, resolution = 1.0,
+                             seed_louvain = TRUE, show_res = TRUE, non_hub_alpha = 0.25) {
+  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = seed_louvain)
+  g_sub   <- res_obj$g_sub
+  comm    <- res_obj$comm
+  memb    <- factor(membership(comm))
+  n_com   <- nlevels(memb)
 
   # Layout-only weights: pull same-community nodes together, relax cross-community pull
-  edges_idx  <- igraph::ends(g_sub, E(g_sub), names = FALSE)
+  edges_idx  <- ends(g_sub, E(g_sub), names = FALSE)
   same_comm  <- memb[edges_idx[, 1]] == memb[edges_idx[, 2]]
   lay_weight <- ifelse(same_comm, 4.0, 0.15)
 
@@ -781,6 +781,12 @@ plot_communities_ggplot <- function(g, hub_ids, title_txt, non_hub_alpha = 0.25)
   )
 
   pal <- setNames(grDevices::hcl.colors(n_com, "Dynamic"), levels(memb))
+  mod_val <- modularity(comm, resolution = resolution)
+  plot_title <- if (show_res) {
+    sprintf("%s (res = %.2f, %d comms, Q = %.2f)", title_txt, resolution, n_com, mod_val)
+  } else {
+    sprintf("%s (%d communities, Q = %.2f)", title_txt, n_com, mod_val)
+  }
 
   ggplot() +
     geom_segment(
@@ -804,12 +810,7 @@ plot_communities_ggplot <- function(g, hub_ids, title_txt, non_hub_alpha = 0.25)
       shape = 21, colour = "black", fill = NA, size = 3.6, stroke = 0.5
     ) +
     scale_colour_manual(values = pal) +
-    labs(
-      title  = sprintf("%s (%d communities, Q = %.2f)", title_txt, n_com, modularity(comm)),
-      x      = NULL,
-      y      = NULL,
-      colour = "Community"
-    ) +
+    labs(title = plot_title, x = NULL, y = NULL, colour = "Community") +
     theme(
       axis.text  = element_blank(),
       axis.ticks = element_blank(),
@@ -817,31 +818,32 @@ plot_communities_ggplot <- function(g, hub_ids, title_txt, non_hub_alpha = 0.25)
     )
 }
 
-p_comm_cancer <- plot_communities_ggplot(g_cancer, names(hubs_cancer), "Cancer")
-p_comm_normal <- plot_communities_ggplot(g_normal, names(hubs_normal), "Normal")
+p_comm_cancer_res1 <- plot_communities(
+  g_cancer, names(hubs_cancer), "Cancer",
+  resolution = 1.0, show_res = FALSE
+)
+p_comm_normal_res1 <- plot_communities(
+  g_normal, names(hubs_normal), "Normal",
+  resolution = 1.0, show_res = FALSE
+)
 
-p_comm_cancer
-p_comm_normal
+p_comm_cancer_res1
+p_comm_normal_res1
+save_plot(p_comm_cancer_res1, "task3_communities_hubs_cancer_res1", width = 6, height = 5)
+save_plot(p_comm_normal_res1, "task3_communities_hubs_normal_res1", width = 6, height = 5)
 ```
 
-Standard Louvain clustering at default resolution ($\gamma = 1.0$) yields numerous small peripheral clusters that fragment downstream biological interpretation. Lowering the resolution parameter to $\gamma = 0.50$ consolidates closely related neighborhoods into broader modules while preserving major structural divisions; communities with at least 15 nodes (`min_comm_size = 15`) are then carried forward as major modules for enrichment analysis.
+Default Louvain clustering ($\gamma = 1.0$) produces many small peripheral clusters that fragment functional enrichment. Lowering the resolution to $\gamma = 0.50$ merges closely related neighborhoods into broader modules while keeping the main structural divisions; communities with at least 15 nodes (`min_comm_size = 15`) are retained as major modules for enrichment.
 
 ```{r community_hub_resolution, fig.width=10, fig.height=4.8}
 comm_resolution <- 0.50
-min_comm_size   <- 15   # minimum community size included in GO enrichment
-
-get_comm_object <- function(g, resolution = comm_resolution) {
-  set.seed(random_seed)
-  g_sub <- igraph::induced_subgraph(g, igraph::V(g)[igraph::degree(g) > 0])
-  comm  <- igraph::cluster_louvain(g_sub, resolution = resolution)
-  list(g_sub = g_sub, comm = comm)
-}
+min_comm_size   <- 15
 
 comm_cardinality_table <- function(g, hub_ids, condition_label, resolution = comm_resolution) {
-  res_obj <- get_comm_object(g, resolution = resolution)
+  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = TRUE)
   g_sub   <- res_obj$g_sub
-  memb    <- igraph::membership(res_obj$comm)
-  names_v <- igraph::V(g_sub)$name
+  memb    <- membership(res_obj$comm)
+  names_v <- V(g_sub)$name
 
   df <- data.frame(
     gene_id          = names_v,
@@ -857,9 +859,9 @@ comm_cardinality_table <- function(g, hub_ids, condition_label, resolution = com
       resolution   = resolution,
       n_nodes      = dplyr::n(),
       n_hubs       = sum(is_hub),
-      n_mapped_sym = length(unique(stats::na.omit(unname(gene_symbol[gene_id])))),
+      n_mapped_sym = length(unique(na.omit(unname(gene_symbol[gene_id])))),
       hub_symbols  = paste(
-        sort(unique(stats::na.omit(unname(gene_symbol[gene_id[is_hub]])))),
+        sort(unique(na.omit(unname(gene_symbol[gene_id[is_hub]])))),
         collapse = ", "
       ),
       .groups = "drop"
@@ -873,76 +875,8 @@ comm_sizes_all    <- dplyr::bind_rows(comm_sizes_cancer, comm_sizes_normal)
 
 comm_sizes_all
 
-plot_communities_res <- function(g, hub_ids, title_txt, resolution = comm_resolution, non_hub_alpha = 0.25) {
-  res_obj <- get_comm_object(g, resolution = resolution)
-  g_sub   <- res_obj$g_sub
-  comm    <- res_obj$comm
-  memb    <- factor(igraph::membership(comm))
-  n_com   <- nlevels(memb)
-
-  edges_idx  <- igraph::ends(g_sub, igraph::E(g_sub), names = FALSE)
-  same_comm  <- memb[edges_idx[, 1]] == memb[edges_idx[, 2]]
-  lay_weight <- ifelse(same_comm, 4.0, 0.15)
-
-  set.seed(random_seed)
-  coords <- igraph::layout_with_fr(g_sub, weights = lay_weight, niter = 800)
-
-  nodes_df <- data.frame(
-    name             = igraph::V(g_sub)$name,
-    x                = coords[, 1],
-    y                = coords[, 2],
-    community        = memb,
-    is_hub           = igraph::V(g_sub)$name %in% hub_ids,
-    stringsAsFactors = FALSE
-  )
-
-  edges_df <- data.frame(
-    x    = coords[edges_idx[, 1], 1],
-    y    = coords[edges_idx[, 1], 2],
-    xend = coords[edges_idx[, 2], 1],
-    yend = coords[edges_idx[, 2], 2]
-  )
-
-  pal <- setNames(grDevices::hcl.colors(n_com, "Dynamic"), levels(memb))
-
-  ggplot2::ggplot() +
-    ggplot2::geom_segment(
-      data = edges_df,
-      ggplot2::aes(x = x, y = y, xend = xend, yend = yend),
-      colour = "grey65", alpha = 0.18, linewidth = 0.25
-    ) +
-    ggplot2::geom_point(
-      data = dplyr::filter(nodes_df, !is_hub),
-      ggplot2::aes(x = x, y = y, colour = community),
-      alpha = non_hub_alpha, size = 1.8
-    ) +
-    ggplot2::geom_point(
-      data = dplyr::filter(nodes_df, is_hub),
-      ggplot2::aes(x = x, y = y, colour = community),
-      alpha = 1.0, size = 3.6
-    ) +
-    ggplot2::geom_point(
-      data = dplyr::filter(nodes_df, is_hub),
-      ggplot2::aes(x = x, y = y),
-      shape = 21, colour = "black", fill = NA, size = 3.6, stroke = 0.5
-    ) +
-    ggplot2::scale_colour_manual(values = pal) +
-    ggplot2::labs(
-      title = sprintf(
-        "%s (res = %.2f, %d comms, Q = %.2f)",
-        title_txt, resolution, n_com, igraph::modularity(comm, resolution = resolution)
-      ),
-      x = NULL, y = NULL, colour = "Community"
-    ) +
-    ggplot2::theme(
-      axis.text  = ggplot2::element_blank(),
-      axis.ticks = ggplot2::element_blank(),
-      panel.grid = ggplot2::element_blank()
-    )
-}
-
-p_comm_cancer <- plot_communities_res(g_cancer, names(hubs_cancer), "Cancer", resolution = comm_resolution)
-p_comm_normal <- plot_communities_res(g_normal, names(hubs_normal), "Normal", resolution = comm_resolution)
+p_comm_cancer <- plot_communities(g_cancer, names(hubs_cancer), "Cancer", resolution = comm_resolution)
+p_comm_normal <- plot_communities(g_normal, names(hubs_normal), "Normal", resolution = comm_resolution)
 
 p_comm_cancer
 p_comm_normal
@@ -950,29 +884,28 @@ save_plot(p_comm_cancer, "task3_communities_hubs_cancer", width = 6, height = 5)
 save_plot(p_comm_normal, "task3_communities_hubs_normal", width = 6, height = 5)
 ```
 
-At resolution $\gamma = 0.50$, both networks partition into a few major communities (`Cancer_C1`–`Cancer_C4` and `Normal_C1`–`Normal_C3` with `n >= 15`) alongside minor peripheral fragments. In the cancer network, most hubs concentrate within `Cancer_C3` (`24` hubs) with a smaller subset in `Cancer_C1` (`3` hubs), whereas in the normal network all `28` hubs reside within the largest module (`Normal_C2`), reflecting a more compartmentalized hub distribution in tumors than in normal prostate tissue.
+At $\gamma = 0.50$, both networks organize into a few major modules (`Cancer_C1`–`Cancer_C4` and `Normal_C1`–`Normal_C3` with `n >= 15`) plus minor fragments. In cancer, hubs split between `Cancer_C3` (`24` hubs) and `Cancer_C1` (`3` hubs), whereas in normal tissue all `28` hubs sit inside `Normal_C2`, showing a more compartmentalized hub layout in tumors than in normal prostate tissue.
 
 ## Functional Enrichment of Major Communities
 
-Topological partitioning shows where DEGs and hubs cluster, but does not by itself identify the biological programs organizing each module (a central question given our earlier finding that **all 27 cancer-only hubs are down-regulated** in tumor tissue (`24` in `Cancer_C3` and `3` in `Cancer_C1`)). To annotate module functions without underpowered testing on tiny fragments, we run Gene Ontology Biological Process (`ont = "BP"`) over-representation analysis across all major communities (`n >= 15`) using `clusterProfiler::compareCluster(..., fun = "enrichGO", ont = "BP")` against the background universe of all expressed genes (`vst_expr`), controlling the false discovery rate via the Benjamini–Hochberg (`BH`) procedure (`p.adjust < 0.05`). Benchmarking against expressed prostate transcripts rather than the whole genome tests whether these modules and down-regulated cancer hubs reflect coordinated loss.
+Community structure shows where DEGs and hubs cluster, but not what biological programs those modules represent—especially given that **all 27 cancer-only hubs are down-regulated** (`24` in `Cancer_C3` and `3` in `Cancer_C1`). We therefore run Gene Ontology Biological Process (`ont = "BP"`) over-representation analysis across the major communities (`n >= 15`) with `clusterProfiler::compareCluster(..., fun = "enrichGO", ont = "BP")`, using all expressed genes (`vst_expr`) as the background universe and Benjamini–Hochberg (`BH`) FDR control (`p.adjust < 0.05`). Testing against expressed prostate genes rather than the full genome checks whether these modules reflect coordinated loss or remodeling of stromal/smooth-muscle programs, lineage plasticity, or sensory GPCR signaling rather than up-regulated proliferation hubs.
 
 ```{r t3_hub_symbols}
-# Define the combined Task 3 hub ID and HGNC symbol lookup once for enrichment and gene inspection
 all_t3_hubs    <- unique(c(names(hubs_cancer), names(hubs_normal)))
-t3_hub_symbols <- sort(unique(stats::na.omit(unname(gene_symbol[all_t3_hubs]))))
+t3_hub_symbols <- sort(unique(na.omit(unname(gene_symbol[all_t3_hubs]))))
 ```
 
 ```{r enrich_large_communities, fig.width=10, fig.height=7.5}
 extract_large_comm_lists <- function(g, condition_label, resolution = comm_resolution, min_nodes = min_comm_size) {
-  res_obj <- get_comm_object(g, resolution = resolution)
+  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = TRUE)
   g_sub   <- res_obj$g_sub
-  memb    <- igraph::membership(res_obj$comm)
+  memb    <- membership(res_obj$comm)
   sizes   <- table(memb)
   big_ids <- as.integer(names(sizes[sizes >= min_nodes]))
 
   out <- lapply(big_ids, function(cid) {
-    ids <- igraph::V(g_sub)$name[memb == cid]
-    unique(stats::na.omit(unname(gene_symbol[ids])))
+    ids <- V(g_sub)$name[memb == cid]
+    unique(na.omit(unname(gene_symbol[ids])))
   })
   names(out) <- paste0(tools::toTitleCase(condition_label), "_C", big_ids)
   out
@@ -983,7 +916,7 @@ comm_gene_lists <- c(
   extract_large_comm_lists(g_normal, "normal", resolution = comm_resolution, min_nodes = min_comm_size)
 )
 
-bg_symbols <- unique(stats::na.omit(unname(gene_symbol[rownames(vst_expr)])))
+bg_symbols <- unique(na.omit(unname(gene_symbol[rownames(vst_expr)])))
 
 set.seed(random_seed)
 ego_large_comms <- clusterProfiler::compareCluster(
@@ -1000,17 +933,17 @@ ego_large_comms <- clusterProfiler::compareCluster(
 )
 
 p_ego_large <- clusterProfiler::dotplot(ego_large_comms, showCategory = 3, label_format = 55) +
-  ggplot2::labs(
+  labs(
     title = sprintf(
       "GO Biological Process Across Major Communities (n >= %d, res = %.2f)",
       min_comm_size, comm_resolution
     )
   ) +
-  ggplot2::theme(
-    axis.text.y = ggplot2::element_text(
+  theme(
+    axis.text.y = element_text(
       size       = 9,
       lineheight = 1.15,
-      margin     = ggplot2::margin(t = 2, b = 2, r = 4)
+      margin     = margin(t = 2, b = 2, r = 4)
     )
   )
 
@@ -1034,11 +967,11 @@ pathway_genes_df <- as.data.frame(ego_large_comms) %>%
   dplyr::arrange(Cluster, p.adjust)
 ```
 
-Rather than isolated terms, the enriched GO Biological Processes organize into three primary cross-condition functional families alongside a normal-specific hormone module, aligning closely with established biological axes in prostate adenocarcinoma (`PRAD`):
+The enriched GO Biological Processes group into three main cross-condition functional families plus a normal-specific hormone module, matching known pathways in prostate adenocarcinoma (`PRAD`):
 
-1. **Muscle contraction and stromal/smooth-muscle development (`Cancer_C1` and `Normal_C3`):** Both modules are strongly enriched for contractile and myogenic programs (including *muscle system process*, *muscle contraction*, and *striated muscle cell development*), capturing the prominent fibromuscular stromal and smooth-muscle remodeling documented across bulk and single-cell `TCGA-PRAD` transcriptomic and co-expression analyses (Wang et al., 2022).
-2. **Sensory and chemical-stimulus perception (`Cancer_C4` and `Normal_C2`, with a minor link in `Cancer_C2`):** These communities converge on ectopic olfactory G-protein coupled receptor (`GPCR`) signaling, most notably `OR51E2` (`PSGR`), whose ligand-mediated activation has been shown to inhibit proliferation and promote neuroendocrine trans-differentiation in prostate cancer cells (Abaffy et al., 2018).
-3. **Cell-fate commitment and neuronal differentiation (`Cancer_C2`, `Normal_C2`, and `Normal_C3`):** Enrichment for neural and lineage-specification processes reflects transcriptional programs underlying neuroendocrine lineage plasticity in prostate cancer, consistent with recent mechanistic evidence that `LHX2` drives neuroendocrine trans-differentiation and tumor progression via a reciprocal glycolysis/histone lactylation feedback loop and `DNMT1` activation (Jiang et al., 2025). By contrast, hormone metabolic and regulatory processes are confined to `Normal_C1`, while `Cancer_C3` exhibits no significant GO BP enrichment (`p.adjust < 0.05`).
+1. **Muscle contraction and stromal/smooth-muscle development (`Cancer_C1` and `Normal_C3`):** Both communities are enriched for contractile and myogenic terms (*muscle system process*, *muscle contraction*, *striated muscle cell development*), reflecting fibromuscular stromal and smooth-muscle remodeling reported in bulk and single-cell `TCGA-PRAD` transcriptomic and co-expression studies (Wang et al., 2022).
+2. **Sensory and chemical-stimulus perception (`Cancer_C4` and `Normal_C2`, with a minor link in `Cancer_C2`):** These modules center on ectopic olfactory G-protein coupled receptor (`GPCR`) signaling, including `OR51E2` (`PSGR`), whose ligand activation suppresses proliferation and promotes neuroendocrine trans-differentiation in prostate cancer cells (Abaffy et al., 2018).
+3. **Cell-fate commitment and neuronal differentiation (`Cancer_C2`, `Normal_C2`, and `Normal_C3`):** Neural and lineage-specification terms align with neuroendocrine lineage plasticity in PRAD, where `LHX2` drives neuroendocrine trans-differentiation and tumor progression through a glycolysis/histone lactylation loop and `DNMT1` activation (Jiang et al., 2025). Hormone metabolic and regulatory terms appear only in `Normal_C1`, while `Cancer_C3` has no significant GO BP terms (`p.adjust < 0.05`).
 
 ```{r focused_pathway_genes}
 target_desc <- "detection of chemical stimulus involved in sensory perception"
@@ -1063,13 +996,13 @@ for (i in seq_len(nrow(matched_rows))) {
 }
 ```
 
-Focusing on "detection of chemical stimulus involved in sensory perception", the term appears in Normal_C2 (8 genes, adj.p = 7.48e-06) and splits across Cancer_C4 (7 genes including OR51E2, adj.p = 6.57e-11) and Cancer_C2 (CST2, OR51D1, OR52I1, adj.p = 4.92e-02), with none of these genes acting as top-5% Task 3 hubs. Among them, OR51E2 (PSGR) has a known link to prostate cancer biology, while the remaining OR51*/OR52* genes and CST2 reflect co-clustered pathway members whose separation across cancer communities is a modest descriptive shift rather than a major hub-driven change.
+Inspecting `"detection of chemical stimulus involved in sensory perception"` shows the term in `Normal_C2` (`8` genes, `adj.p = 7.48e-06`) and split across `Cancer_C4` (`7` genes including `OR51E2`, `adj.p = 6.57e-11`) and `Cancer_C2` (`CST2`, `OR51D1`, `OR52I1`; `adj.p = 4.92e-02`), with none of these genes among the top-5% Task 3 degree hubs. While `OR51E2` (`PSGR`) is directly implicated in prostate cancer neuroendocrine trans-differentiation (Abaffy et al., 2018), the neighboring `OR51*`/`OR52*` genes and `CST2` appear here as co-clustered module members whose separation across cancer communities is a descriptive module shift rather than a hub-driven effect.
 
-Overall, community enrichment highlights the main functional groupings and shows that Cancer_C3 lacks significant GO BP enrichment despite containing 24 of the 27 down-regulated cancer-only hub, motivating Task 4 to examine hub-level differential rewiring more closely.
+Taken together, GO BP enrichment recovers the main biological families across modules and confirms that `Cancer_C3` has no significant GO BP terms despite holding `24` of the `27` down-regulated cancer-only hubs, motivating Task 4 to examine hub-level differential rewiring directly.
 
 # Save Results
 
-Summary tables for network topology, threshold sensitivity, hubs, degree comparisons, node centralities, community cardinalities, and GO BP pathway memberships are exported to `results/`, and the serialized Task 3 network bundle (`task3_networks.rds`) is saved to `data/` for Task 4.
+Summary tables for network topology, threshold checks, hubs, degrees, centralities, community sizes, and GO BP pathway genes are written to `results/`, and the Task 3 network bundle (`task3_networks.rds`) is saved to `data/` for Task 4.
 
 ```{r save_results}
 network_overview_table <- rbind(
@@ -1107,4 +1040,5 @@ saveRDS(
 - Abaffy, T., Bain, J. R., Muehlbauer, M. J., Spasojevic, I., Lodha, S., Bruguera, E., O'Neal, S. K., Kim, S. Y., & Matsunami, H. (2018). A testosterone metabolite 19-hydroxyandrostenedione induces neuroendocrine trans-differentiation of prostate cancer cells via an ectopic olfactory receptor. *Frontiers in Oncology*, 8, 162. https://doi.org/10.3389/fonc.2018.00162
 - Jiang, J., Liu, S., Xu, C., He, L., Li, H., Zhou, Y., Li, Z., Li, Y., Yang, F., Wei, Y., Lu, T., Zhang, K., Zhang, J., Wang, P., Guo, L., Shi, C., Wen, W., Zhang, R., Han, D., & Qin, W. (2025). LHX2 rewires the metabolic and epigenetic landscape to drive tumor progression in prostate cancer. *Cancer Research*, 85(23), 4751–4768. https://doi.org/10.1158/0008-5472.CAN-25-0587
 - Wang, R., Xiao, Y., Pan, M., Chen, Z., & Yang, P. (2022). Integrative analysis of bulk RNA-seq and single-cell RNA-seq unveils the characteristics of the immune microenvironment and prognosis signature in prostate cancer. *Journal of Oncology*, 2022, 6768139. https://doi.org/10.1155/2022/6768139
+
 
