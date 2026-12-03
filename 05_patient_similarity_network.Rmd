@@ -27,13 +27,33 @@ set.seed(random_seed)
 
 # Load Data
 
-We load the matched cohort data (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), differentially expressed gene table (`degs.csv`), and cached somatic mutation object (`maf.rds`) from earlier tasks, verifying alignment across samples and DEGs[cite: 1, 2, 3].
+We load the matched cohort data (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), differentially expressed gene table (`degs.csv`), and cached somatic mutation object (`maf.rds`) from earlier tasks, verifying alignment across samples and DEGs.
 
 ```{r load_task5_data}
 paired_se <- readRDS(data_path("paired_se.rds"))
 vst_expr  <- readRDS(data_path("vst.rds"))
 degs      <- read.csv(results_path("degs.csv"), stringsAsFactors = FALSE)
 maf_data  <- readRDS(data_path("maf.rds"))
+
+# Helper to resolve results files whether results_path() prepends the project prefix or not
+resolve_res_file <- function(fname) {
+  p1 <- results_path(fname)
+  if (file.exists(p1)) return(p1)
+  p2 <- file.path(dirname(results_path("degs.csv")), paste0("TCGA-PRAD_", fname))
+  if (file.exists(p2)) return(p2)
+  NA_character_
+}
+
+# Load hub tables from Task 3 / Task 4 if available
+hub_files <- Filter(function(x) !is.na(x), c(
+  triple  = resolve_res_file("task4_triple_hubs.csv"),
+  overlap = resolve_res_file("task4_t3_t4_hub_overlap.csv"),
+  t3_hubs = resolve_res_file("task3_hubs.csv"),
+  t4_hubs = resolve_res_file("task4_signed_hubs.csv"),
+  t3_cent = resolve_res_file("task3_centrality.csv")
+))
+
+hub_tables <- lapply(hub_files, read.csv, stringsAsFactors = FALSE)
 
 sample_metadata <- as.data.frame(SummarizedExperiment::colData(paired_se))
 gene_symbol     <- setNames(
@@ -53,7 +73,8 @@ paired_patients       <- substr(paired_cancer_samples, 1, 12)
 cat(
   "Loaded DEGs:", length(deg_ids),
   "| Paired cancer samples:", length(paired_cancer_samples),
-  "| MAF rows:", nrow(maf_data), "\n"
+  "| MAF rows:", nrow(maf_data),
+  "| Hub tables loaded:", length(hub_tables), "\n"
 )
 ```
 
@@ -117,3 +138,529 @@ print(summary(colSums(mut_count_mat)))
 
 Across all 28,704 (patient × DEG) entries (52 paired patients × 552 DEGs), the mutation count matrix is highly sparse (28,670 zeros, 33 ones, and only 1 cell with a count of 2, with a maximum of 4 calls per patient and 3 per gene). Because 97.1% of mutated entries equal 1 and multi-hit calls are rare (2.9%), a binary 0/1 encoding (1 if at least one somatic mutation is observed in that gene for that patient, 0 otherwise) is a fair, clean, and easily interpretable approximation of the somatic mutation profile for downstream patient similarity analysis.
 
+# Cancer DEG Expression PSN
+
+To construct the transcriptomic Patient Similarity Network (PSN), each of the 552 differentially expressed genes (DEGs) is weighted equally and z-scored across the 52 paired cancer patients so that baseline gene-level expression differences do not dominate pairwise comparisons. Pairwise Pearson correlation is then computed between patients' DEG expression profiles, with negative correlations clipped to zero so edge weights represent non-negative similarity suitable for graph clustering and network fusion.
+
+```{r expr_psn}
+# Extract 552 DEGs x 52 paired cancer patients from VST expression matrix
+expr_mat <- as.matrix(vst_expr[deg_ids, paired_cancer_samples, drop = FALSE])
+colnames(expr_mat) <- paired_patients
+
+# Gene-wise z-scoring across patients so each DEG contributes on a comparable scale
+expr_z <- t(scale(t(expr_mat)))
+expr_z[is.na(expr_z)] <- 0
+
+# Pairwise Pearson correlation across patients (patients in columns -> 52 x 52 matrix)
+r_mat <- stats::cor(expr_z, method = "pearson")
+r_mat[is.na(r_mat)] <- 0
+diag(r_mat) <- 0
+
+# Non-negative similarity matrix for network/fusion steps (clipping negative correlations to 0)
+sim_expr <- pmax(r_mat, 0)
+diag(sim_expr) <- 0
+
+# Inspect off-diagonal similarity values
+upper_idx <- upper.tri(sim_expr, diag = FALSE)
+off_diag  <- sim_expr[upper_idx]
+
+cat("Expression PSN dimensions:", paste(dim(sim_expr), collapse = " x "), "\n")
+cat("Off-diagonal similarity summary:\n")
+print(summary(off_diag))
+cat("Fraction of zero off-diagonal edges:", round(mean(off_diag == 0), 4), "\n")
+cat("Top 5 highest-similarity patient pairs:\n")
+top_pairs <- which(sim_expr >= sort(off_diag, decreasing = TRUE)[min(5, length(off_diag))] & upper_idx, arr.ind = TRUE)
+for (k in seq_len(nrow(top_pairs))) {
+  i <- top_pairs[k, 1]
+  j <- top_pairs[k, 2]
+  cat(sprintf("  %s -- %s : %.4f\n", rownames(sim_expr)[i], colnames(sim_expr)[j], sim_expr[i, j]))
+}
+```
+
+The resulting `52 x 52` expression similarity matrix shows a sparse network structure: `55.58%` of off-diagonal patient pairs have zero similarity (median and quartiles up to Q3 are `0`, with a mean of `0.0594`), while a smaller subset of patient pairs exhibits strong transcriptional concordance up to `0.7166` (such as `TCGA-EJ-7786 -- TCGA-EJ-7792`). This sparsity naturally filters out weak or anti-correlated pairs and provides a clean weighted similarity graph for community detection.
+
+# Community Detection on the Expression PSN
+
+We identify patient subgroups in the transcriptomic Patient Similarity Network using Louvain community detection on the weighted similarity graph, which maximizes modularity by grouping patients with stronger within-group similarity than between-group similarity.
+
+```{r community_detection, fig.width=10, fig.height=4.5}
+set.seed(42)
+
+# Build weighted undirected graph from the 52 x 52 non-negative expression PSN
+g_expr <- igraph::graph_from_adjacency_matrix(
+  adjmatrix = sim_expr,
+  mode      = "undirected",
+  weighted  = TRUE,
+  diag      = FALSE
+)
+
+# Louvain community detection on weighted edges
+comm_expr <- igraph::cluster_louvain(g_expr, weights = igraph::E(g_expr)$weight)
+membership_expr <- igraph::membership(comm_expr)
+
+cat("Number of communities detected:", length(unique(membership_expr)), "\n")
+cat("Modularity score:", round(igraph::modularity(comm_expr), 4), "\n")
+cat("Community sizes:\n")
+print(table(Community = as.integer(membership_expr)))
+
+# Plot network colored by Louvain community and similarity heatmap reordered by community
+par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+
+pal <- grDevices::hcl.colors(length(unique(membership_expr)), palette = "Dark 3")
+node_cols <- pal[as.integer(membership_expr)]
+edge_w <- pmax(igraph::E(g_expr)$weight * 3, 0.2)
+
+plot(
+  g_expr,
+  layout        = igraph::layout_with_fr(g_expr, weights = igraph::E(g_expr)$weight),
+  vertex.color  = node_cols,
+  vertex.size   = 9,
+  vertex.label  = seq_len(igraph::vcount(g_expr)),
+  vertex.label.cex = 0.7,
+  vertex.label.color = "black",
+  edge.width    = edge_w,
+  edge.color    = grDevices::adjustcolor("grey50", alpha.f = 0.45),
+  main          = "Expression PSN (Louvain Communities)"
+)
+
+ord <- order(as.integer(membership_expr), seq_along(membership_expr))
+sim_ord <- sim_expr[ord, ord]
+# Flip rows so top-to-bottom matches left-to-right community blocks
+sim_plot <- t(sim_ord[nrow(sim_ord):1, , drop = FALSE])
+image(
+  x    = seq_len(ncol(sim_plot)),
+  y    = seq_len(nrow(sim_plot)),
+  z    = sim_plot,
+  col  = grDevices::hcl.colors(50, palette = "YlOrRd", rev = TRUE),
+  xlab = "Patients (ordered by community)",
+  ylab = "Patients (ordered by community)",
+  main = "Reordered Similarity Matrix"
+)
+```
+
+Louvain clustering partitions the 52 paired cancer patients into three main communities, reflected in the block structure along the diagonal of the reordered similarity matrix alongside moderate between-group connections.
+
+```{r hub_boxplots, fig.width=11, fig.height=5.3}
+extract_gene_ids <- function(df, expr_rownames, sym_map) {
+  if (is.null(df) || nrow(df) == 0) return(character(0))
+  id_col <- intersect(
+    c("gene_id", "ensembl_id", "Ensembl_ID", "gene", "symbol", "gene_name", "Hugo_Symbol"),
+    colnames(df)
+  )[1]
+  if (is.na(id_col)) return(character(0))
+  vals <- unique(as.character(df[[id_col]]))
+  vals <- vals[!is.na(vals) & nzchar(vals)]
+  if (all(vals %in% expr_rownames)) return(vals)
+  sym_to_id <- setNames(names(sym_map), unname(sym_map))
+  mapped <- unique(na.omit(unname(sym_to_id[vals])))
+  intersect(mapped, expr_rownames)
+}
+
+hub_pool_list <- lapply(names(hub_tables), function(nm) {
+  ids <- extract_gene_ids(hub_tables[[nm]], rownames(expr_z), gene_symbol)
+  if (length(ids) == 0) return(NULL)
+  data.frame(gene_id = ids, source = nm, stringsAsFactors = FALSE)
+})
+hub_pool_df <- do.call(rbind, hub_pool_list)
+stopifnot(!is.null(hub_pool_df), nrow(hub_pool_df) > 0)
+
+hub_sources <- tapply(hub_pool_df$source, hub_pool_df$gene_id, paste, collapse = "+")
+all_hub_ids <- names(hub_sources)
+
+comm_int <- as.integer(membership_expr)
+comm_vec <- factor(paste0("C", comm_int), levels = paste0("C", sort(unique(comm_int))))
+
+anova_res <- do.call(rbind, lapply(all_hub_ids, function(gid) {
+  y <- as.numeric(expr_z[gid, ])
+  fit <- stats::aov(y ~ comm_vec)
+  sm <- summary(fit)[[1]]
+  means_by_c <- tapply(y, comm_vec, mean, na.rm = TRUE)
+  data.frame(
+    gene_id = gid,
+    symbol  = ifelse(is.na(gene_symbol[gid]) | gene_symbol[gid] == "", gid, gene_symbol[gid]),
+    source  = unname(hub_sources[gid]),
+    mean_C1 = round(unname(means_by_c["C1"]), 3),
+    mean_C2 = round(unname(means_by_c["C2"]), 3),
+    mean_C3 = round(unname(means_by_c["C3"]), 3),
+    F_stat  = round(sm[["F value"]][1], 3),
+    p_value = sm[["Pr(>F)"]][1],
+    stringsAsFactors = FALSE
+  )
+}))
+anova_res$FDR <- stats::p.adjust(anova_res$p_value, method = "BH")
+anova_res <- anova_res[order(anova_res$F_stat, decreasing = TRUE), ]
+rownames(anova_res) <- NULL
+
+top_n <- min(10, nrow(anova_res))
+top_hubs <- anova_res[seq_len(top_n), ]
+
+plot_df <- do.call(rbind, lapply(seq_len(top_n), function(i) {
+  gid <- top_hubs$gene_id[i]
+  data.frame(
+    Gene      = factor(top_hubs$symbol[i], levels = top_hubs$symbol),
+    Community = comm_vec,
+    Z_expr    = as.numeric(expr_z[gid, ]),
+    stringsAsFactors = FALSE
+  )
+}))
+
+n_comm <- nlevels(comm_vec)
+pal    <- grDevices::hcl.colors(n_comm, palette = "Dark 3")
+
+positions <- unlist(lapply(seq_len(top_n), function(g) {
+  (g - 1) * (n_comm + 1.4) + seq_len(n_comm) * 0.85
+}))
+
+par(mar = c(6.5, 4.5, 4.5, 1), xpd = FALSE)
+boxplot(
+  Z_expr ~ Community + Gene,
+  data     = plot_df,
+  col      = rep(pal, times = top_n),
+  at       = positions,
+  boxwex   = 0.48,
+  xaxt     = "n",
+  ylab     = "Standardized VST Expression (z-score)",
+  xlab     = "",
+  main     = "",
+  outline  = TRUE,
+  cex.axis = 0.85
+)
+abline(h = 0, lty = 2, col = "grey40")
+
+group_centers <- sapply(seq_len(top_n), function(g) {
+  idx <- ((g - 1) * n_comm + 1):(g * n_comm)
+  mean(positions[idx])
+})
+axis(1, at = group_centers, labels = top_hubs$symbol, las = 2, cex.axis = 0.85)
+
+mtext("Top Hub Genes Across Expression PSN Communities", side = 3, line = 2.4, cex = 1.15, font = 2)
+
+par(xpd = TRUE)
+legend(
+  "top",
+  inset  = c(0, -0.11),
+  legend = levels(comm_vec),
+  fill   = pal,
+  bty    = "n",
+  horiz  = TRUE,
+  cex    = 0.9
+)
+par(xpd = FALSE)
+```
+
+Across these top hub genes, the three expression communities show distinct shifts in standardized expression, reinforcing the core principle of **precision medicine**: prostate cancer is not a single uniform entity, and patient subgroups with divergent molecular profiles should not be managed with a single approach. At the same time, the spread of the boxes highlights uneven within-cluster dispersion across these hubs, with tighter, more compact distributions in groups like `C1` (pink) and wider boxes  (=greater heterogeneity) in groups like `C3` (blue), keeping in mind that this pattern is evaluated specifically across the selected hub genes.
+
+# Somatic Mutation PSN & Similarity Network Fusion (SNF)
+
+We construct a binary (`0/1`) somatic mutation matrix across the 52 paired cancer patients and 552 DEGs and compute a threshold-free weighted **Jaccard similarity** network (`sim_mut` $\in [0, 1]$, with `0` when the union of mutated DEGs is empty). We then convert both the expression similarity network and mutation similarity network into `SNFtool` affinity matrices, fuse them via `SNFtool::SNF()`, and compare the resulting communities against the expression-only communities from Task 5b.
+
+```{r mut_psn_snf, fig.width=11, fig.height=4.8}
+set.seed(42)
+
+# 1. Binary (0/1) somatic mutation matrix: 52 paired patients x 552 DEGs
+mut_bin <- (mut_count_mat > 0) * 1
+rownames(mut_bin) <- paired_patients
+colnames(mut_bin) <- deg_ids
+
+# Pairwise Jaccard similarity across patients (no hard threshold; 0 when union == 0)
+inter_mat <- mut_bin %*% t(mut_bin)
+row_mut_n <- rowSums(mut_bin)
+union_mat <- outer(row_mut_n, row_mut_n, "+") - inter_mat
+
+sim_mut <- ifelse(union_mat > 0, inter_mat / union_mat, 0)
+diag(sim_mut) <- 0
+dimnames(sim_mut) <- list(paired_patients, paired_patients)
+
+off_mut <- sim_mut[upper.tri(sim_mut, diag = FALSE)]
+cat("Mutation PSN dimensions:", paste(dim(sim_mut), collapse = " x "), "\n")
+cat("Non-zero off-diagonal Jaccard edges:", sum(off_mut > 0), "of", length(off_mut), "\n")
+print(summary(off_mut))
+
+# List patient pairs with positive Jaccard overlap, if any
+pos_pairs <- which(sim_mut > 0 & upper.tri(sim_mut, diag = FALSE), arr.ind = TRUE)
+if (nrow(pos_pairs) > 0) {
+  cat("\nPatient pairs with Jaccard > 0:\n")
+  for (k in seq_len(nrow(pos_pairs))) {
+    i <- pos_pairs[k, 1]
+    j <- pos_pairs[k, 2]
+    cat(sprintf("  %s -- %s : %.4f\n", rownames(sim_mut)[i], colnames(sim_mut)[j], sim_mut[i, j]))
+  }
+}
+
+# 2. Build SNFtool affinity matrices from distance inputs (diag = 0)
+dist_expr <- pmax(1 - sim_expr, 0)
+diag(dist_expr) <- 0
+
+dist_mut <- 1 - sim_mut
+diag(dist_mut) <- 0
+
+K_snf     <- 10
+alpha_snf <- 0.5
+
+W_expr <- SNFtool::affinityMatrix(dist_expr, K = K_snf, sigma = alpha_snf)
+W_mut  <- SNFtool::affinityMatrix(dist_mut,  K = K_snf, sigma = alpha_snf)
+
+# Fuse expression and mutation similarity networks
+W_fused <- SNFtool::SNF(list(W_expr, W_mut), K = K_snf, t = 20)
+diag(W_fused) <- 0
+dimnames(W_fused) <- list(paired_patients, paired_patients)
+
+# 3. Community detection (Louvain) on the fused PSN and comparison to Task 5b
+g_fused <- igraph::graph_from_adjacency_matrix(
+  adjmatrix = W_fused,
+  mode      = "undirected",
+  weighted  = TRUE,
+  diag      = FALSE
+)
+
+comm_fused <- igraph::cluster_louvain(g_fused, weights = igraph::E(g_fused)$weight)
+membership_fused <- as.integer(igraph::membership(comm_fused))
+membership_expr_int <- as.integer(membership_expr)
+
+cat("\nFused PSN communities detected:", length(unique(membership_fused)), "\n")
+cat("Fused PSN modularity:", round(igraph::modularity(comm_fused), 4), "\n")
+cat("Fused community sizes:\n")
+print(table(Fused_Community = membership_fused))
+
+cat("\nCross-tabulation: Expression PSN (Task 5b) vs. Fused PSN (Task 5c):\n")
+print(table(
+  Expr_Community  = paste0("E", membership_expr_int),
+  Fused_Community = paste0("F", membership_fused)
+))
+
+# 4. Visualize Fused PSN and reordered fused affinity matrix
+par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+
+pal_f <- grDevices::hcl.colors(length(unique(membership_fused)), palette = "Set 2")
+w_edges <- igraph::E(g_fused)$weight
+w_scaled <- if (max(w_edges) > 0) pmax((w_edges / max(w_edges)) * 4, 0.2) else rep(0.5, length(w_edges))
+
+plot(
+  g_fused,
+  layout           = igraph::layout_with_fr(g_fused, weights = w_edges),
+  vertex.color     = pal_f[membership_fused],
+  vertex.size      = 9,
+  vertex.label     = seq_len(igraph::vcount(g_fused)),
+  vertex.label.cex = 0.7,
+  vertex.label.color = "black",
+  edge.width       = w_scaled,
+  edge.color       = grDevices::adjustcolor("grey45", alpha.f = 0.45),
+  main             = "Fused PSN (Expression + Binary Mutations)"
+)
+
+ord_f <- order(membership_fused, seq_along(membership_fused))
+mat_f <- W_fused[ord_f, ord_f]
+mat_f_plot <- t(mat_f[nrow(mat_f):1, , drop = FALSE])
+image(
+  x    = seq_len(ncol(mat_f_plot)),
+  y    = seq_len(nrow(mat_f_plot)),
+  z    = mat_f_plot,
+  col  = grDevices::hcl.colors(50, palette = "YlOrRd", rev = TRUE),
+  xlab = "Patients (ordered by fused community)",
+  ylab = "Patients (ordered by fused community)",
+  main = "Fused Affinity Matrix"
+)
+```
+
+Because only 6 of the 1,326 unique patient pairs have a non-zero Jaccard similarity (reflecting the extreme sparsity of somatic mutations across the 552 DEGs in these 52 paired patients), the mutation PSN is almost completely uninformative on its own and contributes very little new structure during fusion. As a result, SNF largely reproduces the transcriptomic partition (F1: 15, F2: 19, F3: 18; modularity 0.1423), leaving 50 of 52 patients in their corresponding expression group and shifting only 2 patients from E1 to F2, confirming that gene expression carries the primary stratification signal in this cohort while mutation overlap has a negligible effect.
+
+# Survival Analysis
+
+Survival analysis (Kaplan-Meier) could not be performed because no mortality events were observed across the 52 paired patients (0 of 52 valid survival events with follow-up records in the cohort metadata), which is expected given the generally favorable short-term survival in prostate cancer.
+
+# Cancer hubs PSN
+
+To test whether patient stratification is driven by the top-5% cancer co-expression hubs (hub_fraction = 0.05, 27 cancer-only hubs from Task 3) rather than all 552 DEGs, we reconstruct the transcriptomic Patient Similarity Network on the 52 paired tumor samples using only those 27 cancer hubs and compare its Louvain communities against the all-DEG expression PSN.
+
+```{r task_5_hub_psn, fig.width=10, fig.height=4.5}
+set.seed(42)
+
+if (!exists("extract_gene_ids")) {
+  extract_gene_ids <- function(df, expr_rownames, sym_map) {
+    if (is.null(df) || nrow(df) == 0) return(character(0))
+    id_col <- intersect(
+      c("gene_id", "ensembl_id", "Ensembl_ID", "gene", "symbol", "gene_name", "Hugo_Symbol"),
+      colnames(df)
+    )[1]
+    if (is.na(id_col)) return(character(0))
+    vals <- unique(as.character(df[[id_col]]))
+    vals <- vals[!is.na(vals) & nzchar(vals)]
+    if (all(vals %in% expr_rownames)) return(vals)
+    sym_to_id <- setNames(names(sym_map), unname(sym_map))
+    mapped <- unique(na.omit(unname(sym_to_id[vals])))
+    intersect(mapped, expr_rownames)
+  }
+}
+
+# Restrict to top-5% cancer-only hubs from t3_hubs if hub_type is present
+stopifnot("t3_hubs" %in% names(hub_tables))
+t3_df <- hub_tables[["t3_hubs"]]
+if ("hub_type" %in% colnames(t3_df)) {
+  t3_cancer_df <- t3_df[t3_df$hub_type %in% c("cancer only", "common"), , drop = FALSE]
+} else {
+  t3_cancer_df <- t3_df
+}
+
+hub_ids_psn <- extract_gene_ids(t3_cancer_df, rownames(vst_expr), gene_symbol)
+stopifnot(length(hub_ids_psn) >= 2)
+
+# Build cancer-hub expression PSN on the 52 paired cancer patients
+hub_expr_mat <- as.matrix(vst_expr[hub_ids_psn, paired_cancer_samples, drop = FALSE])
+colnames(hub_expr_mat) <- paired_patients
+
+hub_expr_z <- t(scale(t(hub_expr_mat)))
+hub_expr_z[is.na(hub_expr_z)] <- 0
+
+hub_r_mat <- stats::cor(hub_expr_z, method = "pearson")
+hub_r_mat[is.na(hub_r_mat)] <- 0
+diag(hub_r_mat) <- 0
+
+sim_hub <- pmax(hub_r_mat, 0)
+diag(sim_hub) <- 0
+
+g_hub <- igraph::graph_from_adjacency_matrix(
+  adjmatrix = sim_hub,
+  mode      = "undirected",
+  weighted  = TRUE,
+  diag      = FALSE
+)
+
+comm_hub <- igraph::cluster_louvain(g_hub, weights = igraph::E(g_hub)$weight)
+membership_hub <- as.integer(igraph::membership(comm_hub))
+membership_expr_int <- as.integer(membership_expr)
+
+cat("Top-5% cancer hubs used in PSN:", length(hub_ids_psn), "\n")
+cat("Hub PSN communities detected:", length(unique(membership_hub)), "\n")
+cat("Hub PSN modularity:", round(igraph::modularity(comm_hub), 4), "\n")
+print(table(Hub_Community = membership_hub))
+
+cat("\nCross-tabulation: All-DEG Expression PSN vs. Top-5% Cancer-Hub PSN:\n")
+print(table(
+  All_DEG_Expr = paste0("E", membership_expr_int),
+  Hub_PSN      = paste0("H", membership_hub)
+))
+
+par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+pal_h <- grDevices::hcl.colors(length(unique(membership_hub)), palette = "Set 2")
+ew_h  <- pmax(igraph::E(g_hub)$weight * 3, 0.2)
+
+plot(
+  g_hub,
+  layout           = igraph::layout_with_fr(g_hub, weights = igraph::E(g_hub)$weight),
+  vertex.color     = pal_h[membership_hub],
+  vertex.size      = 9,
+  vertex.label     = seq_len(igraph::vcount(g_hub)),
+  vertex.label.cex = 0.7,
+  vertex.label.color = "black",
+  edge.width       = ew_h,
+  edge.color       = grDevices::adjustcolor("grey50", alpha.f = 0.45),
+  main             = sprintf("Top-5%% Cancer-Hub PSN (%d hubs)", length(hub_ids_psn))
+)
+
+ord_h <- order(membership_hub, seq_along(membership_hub))
+mat_h <- sim_hub[ord_h, ord_h]
+mat_h_plot <- t(mat_h[nrow(mat_h):1, , drop = FALSE])
+image(
+  x    = seq_len(ncol(mat_h_plot)),
+  y    = seq_len(nrow(mat_h_plot)),
+  z    = mat_h_plot,
+  col  = grDevices::hcl.colors(50, palette = "YlOrRd", rev = TRUE),
+  xlab = "Patients (ordered by hub community)",
+  ylab = "Patients (ordered by hub community)",
+  main = "Top-5% Cancer-Hub PSN Matrix"
+)
+```
+
+Using only the 27 top-5% cancer hubs still produces three Louvain communities (H1: 16, H2: 22, H3: 14) with higher modularity (0.3321), yet reassigns patients across E1–E3 (E1 splits across H1 [7] and H3 [5]; E2 across H2 [12] and H3 [6]; E3 across H2 [9] and H1 [6]), showing that the 27-hub similarity graph groups patients differently than the full 552-DEG profile.
+
+# Normal Tissue DEG Expression PSN vs. Cancer DEG Expression PSN
+
+To check whether the patient similarity structure observed in tumors is specific to the malignant state or already present at baseline, we build a Patient Similarity Network on the matched normal samples (condition == "normal") using the exact same 552 DEGs and compare its Louvain community structure against the cancer DEG PSN.
+
+```{r normal_vs_cancer_psn, fig.width=10, fig.height=4.5}
+set.seed(42)
+
+# Match normal samples to the exact same patient order as paired_cancer_samples
+paired_normal_samples <- rownames(sample_metadata)[
+  sample_metadata$condition == "normal" &
+    substr(rownames(sample_metadata), 1, 12) %in% paired_patients
+]
+normal_by_patient <- setNames(
+  paired_normal_samples,
+  substr(paired_normal_samples, 1, 12)
+)
+ordered_normal_samples <- unname(normal_by_patient[paired_patients])
+stopifnot(length(ordered_normal_samples) == length(paired_patients), !anyNA(ordered_normal_samples))
+
+# Extract 552 DEGs x 52 matched normal samples from VST matrix
+norm_expr_mat <- as.matrix(vst_expr[deg_ids, ordered_normal_samples, drop = FALSE])
+colnames(norm_expr_mat) <- paired_patients
+
+norm_expr_z <- t(scale(t(norm_expr_mat)))
+norm_expr_z[is.na(norm_expr_z)] <- 0
+
+norm_r_mat <- stats::cor(norm_expr_z, method = "pearson")
+norm_r_mat[is.na(norm_r_mat)] <- 0
+diag(norm_r_mat) <- 0
+
+sim_norm <- pmax(norm_r_mat, 0)
+diag(sim_norm) <- 0
+
+off_norm <- sim_norm[upper.tri(sim_norm, diag = FALSE)]
+cat("Normal PSN dimensions:", paste(dim(sim_norm), collapse = " x "), "\n")
+cat("Normal off-diagonal similarity summary:\n")
+print(summary(off_norm))
+
+g_norm <- igraph::graph_from_adjacency_matrix(
+  adjmatrix = sim_norm,
+  mode      = "undirected",
+  weighted  = TRUE,
+  diag      = FALSE
+)
+
+comm_norm <- igraph::cluster_louvain(g_norm, weights = igraph::E(g_norm)$weight)
+membership_norm <- as.integer(igraph::membership(comm_norm))
+membership_expr_int <- as.integer(membership_expr)
+
+cat("\nNormal PSN communities detected:", length(unique(membership_norm)), "\n")
+cat("Normal PSN modularity:", round(igraph::modularity(comm_norm), 4), "\n")
+print(table(Normal_Community = membership_norm))
+
+cat("\nCross-tabulation: Cancer DEG PSN vs. Normal DEG PSN (same 52 patients):\n")
+print(table(
+  Cancer_Community = paste0("C", membership_expr_int),
+  Normal_Community = paste0("N", membership_norm)
+))
+
+par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+pal_n <- grDevices::hcl.colors(length(unique(membership_norm)), palette = "Dark 3")
+ew_n  <- pmax(igraph::E(g_norm)$weight * 3, 0.2)
+
+plot(
+  g_norm,
+  layout           = igraph::layout_with_fr(g_norm, weights = igraph::E(g_norm)$weight),
+  vertex.color     = pal_n[membership_norm],
+  vertex.size      = 9,
+  vertex.label     = seq_len(igraph::vcount(g_norm)),
+  vertex.label.cex = 0.7,
+  vertex.label.color = "black",
+  edge.width       = ew_n,
+  edge.color       = grDevices::adjustcolor("grey50", alpha.f = 0.45),
+  main             = "Normal DEG PSN (Louvain Communities)"
+)
+
+ord_n <- order(membership_norm, seq_along(membership_norm))
+mat_n <- sim_norm[ord_n, ord_n]
+mat_n_plot <- t(mat_n[nrow(mat_n):1, , drop = FALSE])
+image(
+  x    = seq_len(ncol(mat_n_plot)),
+  y    = seq_len(nrow(mat_n_plot)),
+  z    = mat_n_plot,
+  col  = grDevices::hcl.colors(50, palette = "YlOrRd", rev = TRUE),
+  xlab = "Patients (ordered by normal community)",
+  ylab = "Patients (ordered by normal community)",
+  main = "Normal Similarity Matrix"
+)
+```
+
+The 52×52 normal-tissue DEG expression PSN shows a sparse off-diagonal similarity distribution (median and quartiles up to Q1 at 0, mean 0.0941, Q3 0.1458, max 0.8681) and partitions into three Louvain communities (N1: 26, N2: 17, N3: 9) with a modularity of 0.4976. Comparing these normal-tissue communities against the cancer DEG communities (C1, C2, C3) shows patients spread across N1–N3 (C1: 9 in N1, 4 in N2, 0 in N3; C2: 10 in N1, 7 in N2, 4 in N3; C3: 7 in N1, 6 in N2, 5 in N3), indicating that the tumor DEG community structure is specific to the cancer profiles rather than reflecting the same groupings in normal tissue.

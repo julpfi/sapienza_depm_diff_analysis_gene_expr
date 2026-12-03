@@ -147,7 +147,7 @@ clinical_patient_data <- TCGAbiolinks::GDCquery_clinic(
 
 ```{r get_mutation_data}
 maf_cache_path <- data_path("maf.rds")
-short_dl_dir   <- "C:/gdc_tmp"
+short_dl_dir   <- data_path("GDCdata")
 
 if (file.exists(maf_cache_path)) {
   message("Loading cached MAF object: ", maf_cache_path)

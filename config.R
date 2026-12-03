@@ -12,7 +12,8 @@ random_seed       <- 1019
 # Project dependencies (installed in 01_data_preparation.Rmd, loaded in 02+)
 required_packages <- c(
   "TCGAbiolinks", "SummarizedExperiment", "dplyr", "tibble",
-  "DESeq2", "ggplot2", "igraph", "clusterProfiler", "org.Hs.eg.db"
+  "DESeq2", "ggplot2", "igraph", "clusterProfiler",
+  "org.Hs.eg.db", "SNFtool", "survival", "survminer"
 )
 
 # Verify package installation and attach namespaces (used in notebooks 02+)
