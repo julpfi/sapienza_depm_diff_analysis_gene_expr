@@ -1,0 +1,119 @@
+---
+title: "05 - Patient Similarity Network"
+author: "Julius Pfingsten, Simone Massinelli"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center"
+)
+```
+
+# Setup
+
+Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, and all required packages installed in `01_data_preparation.Rmd` are verified and attached.
+
+```{r config}
+source("config.R")
+check_and_load_packages(required_packages)
+set.seed(random_seed)
+```
+
+
+# Load Data
+
+We load the matched cohort data (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), differentially expressed gene table (`degs.csv`), and cached somatic mutation object (`maf.rds`) from earlier tasks, verifying alignment across samples and DEGs[cite: 1, 2, 3].
+
+```{r load_task5_data}
+paired_se <- readRDS(data_path("paired_se.rds"))
+vst_expr  <- readRDS(data_path("vst.rds"))
+degs      <- read.csv(results_path("degs.csv"), stringsAsFactors = FALSE)
+maf_data  <- readRDS(data_path("maf.rds"))
+
+sample_metadata <- as.data.frame(SummarizedExperiment::colData(paired_se))
+gene_symbol     <- setNames(
+  SummarizedExperiment::rowData(paired_se)$gene_name,
+  rownames(paired_se)
+)
+
+deg_ids <- degs$gene_id
+stopifnot(
+  identical(colnames(vst_expr), rownames(sample_metadata)),
+  all(deg_ids %in% rownames(vst_expr))
+)
+
+paired_cancer_samples <- rownames(sample_metadata)[sample_metadata$condition == "cancer"]
+paired_patients       <- substr(paired_cancer_samples, 1, 12)
+
+cat(
+  "Loaded DEGs:", length(deg_ids),
+  "| Paired cancer samples:", length(paired_cancer_samples),
+  "| MAF rows:", nrow(maf_data), "\n"
+)
+```
+
+# Inspect Somatic Mutation Counts
+
+```{r inspect_maf_counts}
+maf_df <- as.data.frame(maf_data)
+
+barcode_col <- intersect(c("Tumor_Sample_Barcode", "tumor_sample_barcode"), colnames(maf_df))[1]
+gene_col    <- intersect(c("Hugo_Symbol", "Gene", "gene", "Ensembl_Gene_ID"), colnames(maf_df))[1]
+stopifnot(!is.na(barcode_col), !is.na(gene_col))
+
+maf_df$patient  <- substr(as.character(maf_df[[barcode_col]]), 1, 12)
+maf_df$gene_raw <- as.character(maf_df[[gene_col]])
+
+if (all(grepl("^ENSG", deg_ids)) && !all(grepl("^ENSG", maf_df$gene_raw))) {
+  deg_symbols    <- unname(gene_symbol[deg_ids])
+  sym_to_ensembl <- setNames(deg_ids, deg_symbols)
+  maf_sub <- maf_df[
+    maf_df$patient %in% paired_patients & maf_df$gene_raw %in% deg_symbols,
+    c("patient", "gene_raw"),
+    drop = FALSE
+  ]
+  maf_sub$gene_id <- unname(sym_to_ensembl[maf_sub$gene_raw])
+} else {
+  maf_sub <- maf_df[
+    maf_df$patient %in% paired_patients & maf_df$gene_raw %in% deg_ids,
+    c("patient", "gene_raw"),
+    drop = FALSE
+  ]
+  maf_sub$gene_id <- maf_sub$gene_raw
+}
+
+count_tab <- table(
+  factor(maf_sub$patient, levels = paired_patients),
+  factor(maf_sub$gene_id, levels = deg_ids)
+)
+mut_count_mat <- as.matrix(count_tab)
+
+cat("\nAll (patient x DEG) cells (n =", length(mut_count_mat), ")\n")
+print(summary(as.vector(mut_count_mat)))
+cat("Min:", min(mut_count_mat), "| Max:", max(mut_count_mat), "\n")
+print(table(mut_count_mat))
+
+cat("\nNon-zero (patient x DEG) mutated entries only\n")
+nz_vals <- mut_count_mat[mut_count_mat > 0]
+if (length(nz_vals) > 0) {
+  print(summary(nz_vals))
+  cat("Share of mutated entries with count == 1:", round(mean(nz_vals == 1), 4), "\n")
+  cat("Share of mutated entries with count >  1:", round(mean(nz_vals > 1), 4), "\n")
+} else {
+  cat("No non-zero entries found in the 52 paired patients x 552 DEGs.\n")
+}
+
+cat("\nTotal mutation calls per patient (across 552 DEGs)\n")
+print(summary(rowSums(mut_count_mat)))
+
+cat("\nTotal mutation calls per gene (across 52 paired patients)\n")
+print(summary(colSums(mut_count_mat)))
+```
+
+Across all 28,704 (patient × DEG) entries (52 paired patients × 552 DEGs), the mutation count matrix is highly sparse (28,670 zeros, 33 ones, and only 1 cell with a count of 2, with a maximum of 4 calls per patient and 3 per gene). Because 97.1% of mutated entries equal 1 and multi-hit calls are rare (2.9%), a binary 0/1 encoding (1 if at least one somatic mutation is observed in that gene for that patient, 0 otherwise) is a fair, clean, and easily interpretable approximation of the somatic mutation profile for downstream patient similarity analysis.
+

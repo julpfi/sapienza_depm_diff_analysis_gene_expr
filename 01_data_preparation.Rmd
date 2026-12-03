@@ -145,6 +145,67 @@ clinical_patient_data <- TCGAbiolinks::GDCquery_clinic(
 )
 ```
 
+```{r get_mutation_data}
+maf_cache_path <- data_path("maf.rds")
+short_dl_dir   <- "C:/gdc_tmp"
+
+if (file.exists(maf_cache_path)) {
+  message("Loading cached MAF object: ", maf_cache_path)
+  maf_data <- readRDS(maf_cache_path)
+} else {
+  dir.create(short_dl_dir, recursive = TRUE, showWarnings = FALSE)
+
+  maf_query <- TCGAbiolinks::GDCquery(
+    project       = project_specifier,
+    data.category = "Simple Nucleotide Variation",
+    access        = "open",
+    data.type     = "Masked Somatic Mutation",
+    workflow.type = "Aliquot Ensemble Somatic Variant Merging and Masking"
+  )
+
+  max_attempts <- 5
+  dl_ok <- FALSE
+
+  for (attempt in seq_len(max_attempts)) {
+    res <- tryCatch(
+      {
+        TCGAbiolinks::GDCdownload(
+          query           = maf_query,
+          directory       = short_dl_dir,
+          method          = "api",
+          files.per.chunk = 5
+        )
+        TRUE
+      },
+      error = function(e) {
+        message(sprintf(
+          "Attempt %d/%d failed: %s",
+          attempt, max_attempts, conditionMessage(e)
+        ))
+        FALSE
+      }
+    )
+
+    if (isTRUE(res)) {
+      dl_ok <- TRUE
+      break
+    }
+    Sys.sleep(3)
+  }
+
+  if (dl_ok) {
+    maf_data <- TCGAbiolinks::GDCprepare(
+      query     = maf_query,
+      directory = short_dl_dir
+    )
+    saveRDS(maf_data, maf_cache_path)
+    cat("Saved cached MAF to:", maf_cache_path, "| rows:", nrow(maf_data), "\n")
+  } else {
+    warning("GDCdownload did not complete after ", max_attempts, " attempts.")
+  }
+}
+```
+
 # Gene Expression Data Cleaning and Preparation
 
 ## Gene Annotation
