@@ -6,10 +6,10 @@ output: html_document
 ---
 
 ```{r setup, include=FALSE}
-rm(list = ls(all.names = TRUE))
+rm(list = ls(all.names = TRUE)) # clean the environment
 
 knitr::opts_chunk$set(
-  echo = TRUE,
+  echo = TRUE,                  # show chunks in the HTML
   message = FALSE,
   warning = FALSE,
   fig.align = "center"
@@ -231,6 +231,8 @@ if (file.exists(maf_cache_path)) {
 
 # Gene Expression Data Cleaning and Preparation
 
+We perform a thorough, end-to-end cleaning and metadata curation step up front so the prepared datasets are complete, well-annotated, and easy to reuse across downstream analyses—even when only a subset of variables (such as `patient` and `condition` in the paired `DESeq2` model) is explicitly included in later modeling steps.
+
 ## Gene Annotation
 
 Rows in the count matrices are indexed by versioned Ensembl IDs (e.g. `ENSG00000141510.18`). We keep `gene_id`, `gene_name` (HGNC symbol), and `gene_type` from `rowData` as a gene lookup table.
@@ -435,7 +437,7 @@ cat(
 
 ## Format Variables
 
-Categorical variables are converted to factors with `normal` as the reference level for `condition`, and `age_at_index` is centered and scaled (`scaled_age`) for GLM stability.
+Categorical variables are converted to factors with `normal` as the reference level for `condition`, and `age_at_index` is centered and scaled (`scaled_age`).
 
 ```{r format_variables}
 format_sample_metadata <- function(sample_metadata) {

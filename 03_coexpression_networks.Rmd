@@ -300,7 +300,7 @@ c(
 
 Comparing Pearson ($x$) and Spearman ($y$) across all DEG pairs at $|\rho| \ge 0.5$ shows that most cancer edges are shared (`both`), with a modest strip of positive `Pearson only` edges, whereas normal tissue has wide `Pearson only` wings on both positive and negative sides. `Spearman only` edges are rare in both conditions, and the circled points mark the maximum-gap pairs (`PPP1R3A`–`LRTM1` and `AC069228.1`–`AL021395.1`).
 
-Outlier frequency explains this pattern: `9.1%` of DEGs in cancer and `14.1%` in normal tissue have at least one sample more than 4 SD from the gene mean, versus `~0.3%` expected under a normal distribution of 52 samples. Because heavy tails persist after VST—especially in normal tissue—Spearman rank correlation is much more reliable here.
+Outlier frequency explains this pattern: `9.1%` of DEGs in cancer and `14.1%` in normal tissue have at least one sample more than 4 SD from the gene mean, versus `~0.3%` expected under a normal distribution of 52 samples. Because heavy tails persist after VST (especially in normal tissue) Spearman rank correlation is much more reliable here.
 
 ## Evaluate Mutual Information
 
@@ -588,7 +588,7 @@ table(hub_table$hub_type, hub_table$status)
 
 There is zero overlap between the two hub sets: all `27` cancer hubs and all `28` normal hubs are exclusive to one condition, showing complete turnover of top-degree genes between normal and malignant prostate tissue.
 
-All **27 cancer-only hubs are down-regulated** in tumor tissue, whereas most normal-only hubs (`19` of `28`) are up-regulated in cancer. High connectivity in the sparser tumor network sits entirely among suppressed genes, while strongly up-regulated DEGs lose top-hub standing—giving the baseline hub sets (`hubs_cancer` and `hubs_normal`) compared against differential hubs in Task 4.
+All **27 cancer-only hubs are down-regulated** in tumor tissue, whereas most normal-only hubs (`19` of `28`) are up-regulated in cancer. High connectivity in the sparser tumor network sits entirely among suppressed genes, while strongly up-regulated DEGs lose top-hub standing, giving the baseline hub sets (`hubs_cancer` and `hubs_normal`) compared against differential hubs in Task 4.
 
 ## Degree Change Between Conditions
 
@@ -888,7 +888,7 @@ At $\gamma = 0.50$, both networks organize into a few major modules (`Cancer_C1`
 
 ## Functional Enrichment of Major Communities
 
-Community structure shows where DEGs and hubs cluster, but not what biological programs those modules represent—especially given that **all 27 cancer-only hubs are down-regulated** (`24` in `Cancer_C3` and `3` in `Cancer_C1`). We therefore run Gene Ontology Biological Process (`ont = "BP"`) over-representation analysis across the major communities (`n >= 15`) with `clusterProfiler::compareCluster(..., fun = "enrichGO", ont = "BP")`, using all expressed genes (`vst_expr`) as the background universe and Benjamini–Hochberg (`BH`) FDR control (`p.adjust < 0.05`). Testing against expressed prostate genes rather than the full genome checks whether these modules reflect coordinated loss or remodeling of stromal/smooth-muscle programs, lineage plasticity, or sensory GPCR signaling rather than up-regulated proliferation hubs.
+Community structure shows where DEGs and hubs cluster, but not what biological programs those modules represent, especially given that **all 27 cancer-only hubs are down-regulated** (`24` in `Cancer_C3` and `3` in `Cancer_C1`). We therefore run Gene Ontology Biological Process (`ont = "BP"`) over-representation analysis across the major communities (`n >= 15`) with `clusterProfiler::compareCluster(..., fun = "enrichGO", ont = "BP")`, using all expressed genes (`vst_expr`) as the background universe and Benjamini–Hochberg (`BH`) FDR control (`p.adjust < 0.05`).
 
 ```{r t3_hub_symbols}
 all_t3_hubs    <- unique(c(names(hubs_cancer), names(hubs_normal)))
@@ -1040,5 +1040,3 @@ saveRDS(
 - Abaffy, T., Bain, J. R., Muehlbauer, M. J., Spasojevic, I., Lodha, S., Bruguera, E., O'Neal, S. K., Kim, S. Y., & Matsunami, H. (2018). A testosterone metabolite 19-hydroxyandrostenedione induces neuroendocrine trans-differentiation of prostate cancer cells via an ectopic olfactory receptor. *Frontiers in Oncology*, 8, 162. https://doi.org/10.3389/fonc.2018.00162
 - Jiang, J., Liu, S., Xu, C., He, L., Li, H., Zhou, Y., Li, Z., Li, Y., Yang, F., Wei, Y., Lu, T., Zhang, K., Zhang, J., Wang, P., Guo, L., Shi, C., Wen, W., Zhang, R., Han, D., & Qin, W. (2025). LHX2 rewires the metabolic and epigenetic landscape to drive tumor progression in prostate cancer. *Cancer Research*, 85(23), 4751–4768. https://doi.org/10.1158/0008-5472.CAN-25-0587
 - Wang, R., Xiao, Y., Pan, M., Chen, Z., & Yang, P. (2022). Integrative analysis of bulk RNA-seq and single-cell RNA-seq unveils the characteristics of the immune microenvironment and prognosis signature in prostate cancer. *Journal of Oncology*, 2022, 6768139. https://doi.org/10.1155/2022/6768139
-
-

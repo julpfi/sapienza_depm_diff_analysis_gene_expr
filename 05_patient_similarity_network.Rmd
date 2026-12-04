@@ -346,7 +346,7 @@ p_hub_boxplots
 save_plot(p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3)
 ```
 
-Across the top community-differentiating hub genes, the three expression subgroups show distinct shifts in standardized expression, illustrating why primary prostate tumors should not be treated as transcriptionally uniform in precision medicine. Within-cluster dispersion also differs across subgroups—tightest in `C2` and broader in `C3` across these hubs—reflecting unequal transcriptional heterogeneity among tumor communities.
+Across the top community-differentiating hub genes, the three expression subgroups show distinct shifts in standardized expression, illustrating why primary prostate tumors should not be treated as transcriptionally uniform in precision medicine. Within-cluster dispersion also differs across subgroups (tightest in `C2` and broader in `C3` across these hubs) reflecting unequal transcriptional heterogeneity among tumor communities.
 
 # Somatic Mutation PSN & Similarity Network Fusion (SNF)
 

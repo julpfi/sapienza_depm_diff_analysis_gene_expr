@@ -330,7 +330,7 @@ hubs_normal_pos_neg <- data.frame(
 hubs_normal_pos_neg
 ```
 
-Unlike `KLK15`, an established prostate cancer kallikrein marker (Yousef et al., 2001), and `TRGV9`, which reflects tumor-infiltrating $\gamma\delta$ T-cell activity across cancers including prostate tumors (Tosolini et al., 2017), `AL358334.2` (`ENSG00000258711`) has not been characterized in dedicated prostate cancer studies—even in `TCGA-PRAD` lncRNA co-expression screens (Gong & Ning, 2020)—pointing to it as a candidate uncharacterized lncRNA hub in our cohort.
+Unlike `KLK15`, an established prostate cancer kallikrein marker (Yousef et al., 2001), and `TRGV9`, which reflects tumor-infiltrating $\gamma\delta$ T-cell activity across cancers including prostate tumors (Tosolini et al., 2017), `AL358334.2` (`ENSG00000258711`) has not been characterized in dedicated prostate cancer studies, even in `TCGA-PRAD` lncRNA co-expression screens (Gong & Ning, 2020), pointing to it as a candidate uncharacterized lncRNA hub in our cohort.
 
 # Multi-State Hub Subnetwork (Normal, Cancer, Differential)
 

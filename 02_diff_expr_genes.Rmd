@@ -38,7 +38,7 @@ table(paired_se$condition)
 
 # DESeq2 Pipeline
 
-Differential expression is modeled on **raw counts** with `DESeq2` using the paired Negative Binomial GLM `~ patient + condition`. Including `patient` treats each donor as their own control—absorbing patient-constant covariates such as age and sequencing plate—while `normal` is the reference level so positive fold changes indicate up-regulation in `cancer` versus `normal` tissue.
+Differential expression is modeled on **raw counts** with `DESeq2` using the paired Negative Binomial GLM `~ patient + condition`. Including `patient` treats each donor as their own control, absorbing patient covariates such as age and sequencing plate. `normal` is the reference level so positive fold changes indicate up-regulation in `cancer` versus `normal` tissue.
 
 ## Low-Expression Filter
 
