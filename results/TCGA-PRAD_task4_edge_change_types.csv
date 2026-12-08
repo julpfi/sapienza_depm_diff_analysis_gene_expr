@@ -1,0 +1,7 @@
+"direction","change","n","share"
+"rho higher in cancer (Z >= 3)","same sign, stronger in cancer",370,0.116
+"rho higher in cancer (Z >= 3)","same sign, weaker in cancer",422,0.132
+"rho higher in cancer (Z >= 3)","sign flip",2411,0.753
+"rho lower in cancer (Z <= -3)","same sign, stronger in cancer",14,0.004
+"rho lower in cancer (Z <= -3)","same sign, weaker in cancer",878,0.243
+"rho lower in cancer (Z <= -3)","sign flip",2724,0.753
