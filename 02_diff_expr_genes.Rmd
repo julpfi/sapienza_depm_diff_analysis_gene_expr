@@ -101,8 +101,16 @@ p_grid_padj_log2FC <- ggplot(
   aes(x = factor(round(log2FC, 2)), y = factor(padj), fill = DEGs)
 ) +
   geom_tile(color = "white") +
-  geom_text(aes(label = DEGs), color = "white", size = 3.5, fontface = "bold") +
-  scale_fill_viridis_c() +
+  # Dark text on light cells, white text on dark cells
+  geom_text(
+    aes(label = DEGs, color = DEGs > max(DEGs) / 2),
+    size = 3.5, fontface = "bold", show.legend = FALSE
+  ) +
+  scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black")) +
+  scale_fill_distiller(
+    palette = "Blues", direction = 1,
+    guide   = guide_colourbar(barwidth = grid::unit(12, "lines"))
+  ) +
   labs(
     title = "Number of DEGs by Thresholds",
     x     = "|log2FoldChange| threshold",
@@ -228,11 +236,11 @@ vst_sd_df <- data.frame(
 )
 
 p_vst_sd <- ggplot(vst_sd_df, aes(x = rank_mean, y = sd)) +
-  geom_point(color = color_palette[["primary"]], alpha = 0.2, size = 0.8) +
+  geom_point(color = color_palette[["primary"]], alpha = 0.15, size = 0.8) +
   geom_smooth(
     method    = "loess",
     se        = FALSE,
-    color     = color_palette[["tertiary"]],
+    color     = color_palette[["accent"]],
     linewidth = 1.2
   ) +
   labs(

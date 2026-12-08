@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, shared network helpers (construction, degree distribution, scale-free check, hubs, Louvain) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, shared network helpers (construction, degree distribution, scale-free check, random-graph comparison, hubs, Louvain) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
 
 ```{r config}
 source("config.R")
@@ -66,10 +66,6 @@ cat(
   "| normal samples:", ncol(expr_normal), "\n"
 )
 ```
-
-# Network Helper Functions
-
-Shared helpers from `network_functions.R` are used throughout: `build_adjacency()` / `build_network()` (binary adjacency and undirected `igraph` network from a thresholded matrix), `network_summary()` and `network_overview()` (topology metrics), `upper_values()` and `jaccard()` (pairwise values and set overlap), `degree_distribution()` and `check_scale_free()` (degree distribution and power-law check), `find_hubs()` (top-degree hubs), and `run_louvain()` (seeded Louvain clustering).
 
 # Co-expression Measure
 
@@ -142,7 +138,7 @@ plot_gene_pair <- function(condition) {
     geom_point(colour = color_palette[["primary"]]) +
     geom_smooth(
       method = "lm", formula = y ~ x, se = FALSE,
-      colour = color_palette[["secondary"]], linetype = "dashed"
+      colour = color_palette[["accent"]], linetype = "dashed"
     ) +
     labs(
       x        = paste("Gene:", gene_symbol[genes[1]], "(VST)"),
@@ -382,29 +378,6 @@ The log–log plots confirm clear departures from a straight power-law line. In 
 Each network is compared against 10 Erdős–Rényi random graphs $G(n, m)$ with the same node and edge counts across global clustering (`transitivity`), mean path length (`mean_distance`), and maximum degree. Small-world networks show much higher clustering than random graphs at comparable path lengths.
 
 ```{r random_comparison}
-network_stats <- function(g) {
-  c(
-    clustering  = transitivity(g, type = "global"),
-    path_length = mean_distance(g),
-    max_degree  = max(degree(g))
-  )
-}
-
-random_comparison <- function(g, n_random = 10) {
-  observed        <- network_stats(g)
-  random_networks <- replicate(n_random, network_stats(sample_gnm(vcount(g), ecount(g))))
-  random          <- rowMeans(random_networks)
-
-  data.frame(
-    clustering         = round(observed[["clustering"]], 3),
-    clustering_random  = round(random[["clustering"]], 3),
-    path_length        = round(observed[["path_length"]], 2),
-    path_length_random = round(random[["path_length"]], 2),
-    max_degree         = observed[["max_degree"]],
-    max_degree_random  = round(random[["max_degree"]], 1)
-  )
-}
-
 rbind(cancer = random_comparison(g_cancer), normal = random_comparison(g_normal))
 ```
 

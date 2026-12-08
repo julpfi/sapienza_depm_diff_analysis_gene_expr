@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, shared network helpers (Fisher Z differences, network construction, degree distribution, scale-free check, hubs) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, shared network helpers (Fisher Z differences, network construction, degree distribution, scale-free check, random-graph comparison, hubs) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
 
 ```{r config}
 source("config.R")
@@ -147,9 +147,20 @@ save_plot(p_diff_degree, "task4_diff_degree_distribution", width = 5, height = 4
 
 The log–log plot confirms departure from a straight power-law line, staying relatively flat across low-to-moderate degrees ($k < 20$) before tapering off toward the highest-degree differential hubs.
 
+## Comparison with a Random Network
+
+As for the condition-specific networks in Task 3, we compare `g_diff` against 10 Erdős–Rényi random graphs $G(n, m)$ with the same node and edge counts to check whether its top-degree tail stands out from random connectivity, which justifies hub analysis despite the lack of a global power law.
+
+```{r diff_random_comparison}
+set.seed(random_seed)
+random_comparison(g_diff)
+```
+
+Global clustering of `g_diff` is about 3.5 times the random expectation (`0.181` vs. `0.051`) at a similar mean path length (`2.48` vs. `2.18`), but far below the clustering of the condition-specific networks (`0.58` and `0.51`). Its maximum degree is about four times the random value (`177` vs. `~45`), so differential links concentrate on a few genes. This justifies defining hubs on the top-degree tail even though the degree distribution is not globally scale-free, as in Task 3.
+
 # Signed Differential Subnetworks and Hubs
 
-Splitting differential edges into gained/strengthened (`Z >= z_threshold`) and lost/inverted (`Z <= -z_threshold`) subnetworks separates hubs driven by positive tumor co-expression shifts from hubs dominated by loss of normal coordination.
+Splitting differential edges by the sign of $Z$ separates gene pairs whose correlation is higher in cancer ($Z \ge 3$, positive subnetwork) from pairs whose correlation is lower in cancer ($Z \le -3$, negative subnetwork). The sign of $Z$ only gives the direction of the change, not whether co-expression is gained or lost: $Z \ge 3$ covers both a positive correlation that strengthens and a negative correlation that weakens or flips to positive.
 
 ```{r diff_signed_subnetworks}
 g_diff_pos <- build_network(z_diff, z_threshold, sign = "positive")
@@ -168,7 +179,52 @@ cat(
 )
 ```
 
-Splitting by sign gives `3,675` positive edges ($Z \ge 3$, `27` hubs) and `4,082` negative edges ($Z \le -3$, `29` hubs) with only `4` shared hubs, so hubs of gained tumor co-expression and hubs of lost/inverted normal co-expression are largely distinct.
+Splitting by sign gives `3,675` positive edges ($Z \ge 3$, `27` hubs) and `4,082` negative edges ($Z \le -3$, `29` hubs) with only `4` shared hubs, so hubs of increasing and hubs of decreasing correlation are largely distinct.
+
+## Types of Correlation Change
+
+To interpret the signed subnetworks, each differential edge is classified by how its Spearman correlation changes from normal to cancer tissue: a **sign flip**, the **same sign but stronger** in cancer, or the **same sign but weaker** in cancer.
+
+```{r diff_edge_types}
+upper_idx <- upper.tri(z_diff)
+
+diff_edges <- data.frame(
+  rho_normal = cor_normal[deg_ids, deg_ids][upper_idx],
+  rho_cancer = cor_cancer[deg_ids, deg_ids][upper_idx],
+  z          = z_diff[upper_idx]
+) %>%
+  dplyr::filter(abs(z) >= z_threshold) %>%
+  dplyr::mutate(
+    direction = ifelse(
+      z > 0,
+      paste0("rho higher in cancer (Z >= ", z_threshold, ")"),
+      paste0("rho lower in cancer (Z <= -", z_threshold, ")")
+    ),
+    change = dplyr::case_when(
+      sign(rho_cancer) != sign(rho_normal) ~ "sign flip",
+      abs(rho_cancer) >= abs(rho_normal)   ~ "same sign, stronger in cancer",
+      TRUE                                 ~ "same sign, weaker in cancer"
+    ),
+    in_task3 = abs(rho_normal) >= cor_threshold | abs(rho_cancer) >= cor_threshold
+  )
+
+edge_change_table <- diff_edges %>%
+  dplyr::count(direction, change) %>%
+  dplyr::group_by(direction) %>%
+  dplyr::mutate(share = round(n / sum(n), 3)) %>%
+  dplyr::ungroup()
+
+edge_change_table
+
+cat(
+  "Differential edges absent from both Task 3 networks (|rho| <", cor_threshold, "in both):",
+  sum(!diff_edges$in_task3), "of", nrow(diff_edges), "\n"
+)
+```
+
+About three quarters of the differential edges in both directions are **sign flips** (`2,751` of `3,675` with $Z \ge 3$ and `3,045` of `4,082` with $Z \le -3$). Only `417` positive edges (`11.3%`) are positive correlations that become stronger in cancer; another `507` (`13.8%`) are negative correlations that weaken. Among the negative edges, `1,020` (`25%`) are positive correlations that weaken and only `17` are negative correlations that strengthen. The differential network is therefore dominated by **inversions of normal correlation structure** rather than by newly gained co-expression.
+
+In addition, `3,240` of the `7,757` differential edges (`41.8%`) connect gene pairs that are not linked in either Task 3 network ($|\rho| < 0.5$ in both conditions), so the differential test detects correlation shifts that thresholding the two networks separately would miss.
 
 ```{r diff_signed_hub_table}
 signed_hub_table <- data.frame(
@@ -192,9 +248,32 @@ signed_hub_table <- data.frame(
 signed_hub_table
 table(signed_hub_table$hub_role, signed_hub_table$status)
 table(signed_hub_table$hub_role, signed_hub_table$in_diff_hubs)
+
+# Correlation change along the signed edges of positive-only and negative-only hubs
+signed_hub_edge_summary <- function(g_signed, hub_ids) {
+  el <- as_edgelist(g_signed)
+  el <- el[el[, 1] %in% hub_ids | el[, 2] %in% hub_ids, , drop = FALSE]
+  rho_n <- cor_normal[el]
+  rho_c <- cor_cancer[el]
+  data.frame(
+    edges             = nrow(el),
+    median_rho_normal = round(median(rho_n), 2),
+    median_rho_cancer = round(median(rho_c), 2),
+    share_sign_flip   = round(mean(sign(rho_n) != sign(rho_c)), 2)
+  )
+}
+
+rbind(
+  positive_only = signed_hub_edge_summary(
+    g_diff_pos, signed_hub_table$gene_id[signed_hub_table$hub_role == "positive_only"]
+  ),
+  negative_only = signed_hub_edge_summary(
+    g_diff_neg, signed_hub_table$gene_id[signed_hub_table$hub_role == "negative_only"]
+  )
+)
 ```
 
-Almost all `negative_only` hubs are up-regulated in cancer (`24/25`), losing or inverting their normal co-expression links ($Z \le -3$) as heterogeneous tumor expression disrupts baseline coordination. Conversely, almost all `positive_only` hubs are down-regulated (`21/23`), gaining positive correlation shifts ($Z \ge 3$) as suppressed tissue programs vary together across tumor samples.
+Almost all `negative_only` hubs are up-regulated in cancer (`24/25`), and almost all `positive_only` hubs are down-regulated (`21/23`). Along their signed edges, both groups lose a coordinated normal-tissue pattern rather than acquire new tumor co-expression: edges of `negative_only` hubs move from positive normal correlations to weakly negative ones in cancer (median $\rho$ `0.53` → `-0.18`, `76%` sign flips), whereas edges of `positive_only` hubs move from negative normal correlations to weakly positive ones (median $\rho$ `-0.39` → `0.31`, `72%` sign flips).
 
 # Comparison with Task 3 Hubs
 
@@ -237,7 +316,7 @@ t3_t4_hub_overlap <- dplyr::bind_rows(lapply(names(task4_hub_sets), function(t4_
 t3_t4_hub_overlap
 ```
 
-A majority of normal-network hubs (`17` of `28`, `60.7%`; Jaccard `0.270`) reappear among the `52` signed differential hubs (`signed_all`), compared with only `7` of `27` (`25.9%`; Jaccard `0.097`) for cancer hubs. Specifically, `13` normal hubs rewire negatively (`diff_neg`), `7` rewire positively (`diff_pos`), and `3` belong to both signed subnetworks (`13 + 7 - 17 = 3`), whereas `diff_neg` shares `0` hubs with `hubs_cancer`. Normal prostate co-expression hubs are therefore heavily rewired in tumors—mainly through loss or inversion of normal correlations ($Z \le -3$).
+A majority of normal-network hubs (`17` of `28`, `60.7%`; Jaccard `0.270`) reappear among the `52` signed differential hubs (`signed_all`), compared with only `7` of `27` (`25.9%`; Jaccard `0.097`) for cancer hubs. Specifically, `13` normal hubs rewire negatively (`diff_neg`), `7` rewire positively (`diff_pos`), and `3` belong to both signed subnetworks (`13 + 7 - 17 = 3`), whereas `diff_neg` shares `0` hubs with `hubs_cancer`. Normal prostate co-expression hubs are therefore heavily rewired in tumors, mainly in the direction of lower correlation in cancer ($Z \le -3$).
 
 # Triple-Intersection Hubs (`Normal`, `diff_pos`, `diff_neg`)
 
@@ -299,16 +378,12 @@ node_pos <- data.frame(
   x         = coords[sub_ids, 1],
   y         = coords[sub_ids, 2],
   is_top    = sub_ids == top_hub_id,
-  de_status = ifelse(
-    sub_ids == top_hub_id,
-    "Top diff hub",
-    as.character(deg_status_lookup[sub_ids])
-  ),
+  de_status = as.character(deg_status_lookup[sub_ids]),
   stringsAsFactors = FALSE
 )
 
+# Nodes are filled by regulation status; the top hub is marked by size and a thick border
 node_fill_vals <- c(
-  "Top diff hub"   = color_palette[["tertiary"]],
   "Up-regulated"   = regulation_colors[["Up-regulated"]],
   "Down-regulated" = regulation_colors[["Down-regulated"]]
 )
@@ -381,7 +456,7 @@ build_state_panel <- function(edge_df, panel_title, edge_col, width_range = c(0.
       check_overlap = TRUE
     ) +
     labs(title = panel_title, x = NULL, y = NULL) +
-    guides(fill = guide_legend(override.aes = list(size = 4))) +
+    guides(fill = guide_legend(override.aes = list(size = 4, colour = "grey25", stroke = 0.6))) +
     theme_project() +
     theme(
       axis.text  = element_blank(),
@@ -394,9 +469,9 @@ edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, si
 edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, sign = "abs")
 
 edges_diff_pos_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "positive") %>%
-  dplyr::mutate(rewire_dir = "Gained/strengthened (Z >= 3)")
+  dplyr::mutate(rewire_dir = "rho higher in cancer (Z >= 3)")
 edges_diff_neg_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "negative") %>%
-  dplyr::mutate(rewire_dir = "Lost/inverted (Z <= -3)")
+  dplyr::mutate(rewire_dir = "rho lower in cancer (Z <= -3)")
 edges_diff_sub <- dplyr::bind_rows(edges_diff_pos_sub, edges_diff_neg_sub)
 
 p_sub_norm <- build_state_panel(
@@ -424,8 +499,8 @@ p_sub_diff <- ggplot() +
   ) +
   scale_color_manual(
     values = c(
-      "Gained/strengthened (Z >= 3)" = condition_colors[["cancer"]],
-      "Lost/inverted (Z <= -3)"      = condition_colors[["normal"]]
+      "rho higher in cancer (Z >= 3)" = condition_colors[["cancer"]],
+      "rho lower in cancer (Z <= -3)" = condition_colors[["normal"]]
     ),
     name = "Differential edge"
   ) +
@@ -452,7 +527,7 @@ p_sub_diff <- ggplot() +
   ) +
   labs(title = paste0("Differential (|Z| >= ", z_threshold, ")"), x = NULL, y = NULL) +
   guides(
-    fill  = guide_legend(override.aes = list(size = 4)),
+    fill  = guide_legend(override.aes = list(size = 4, colour = "grey25", stroke = 0.6)),
     color = guide_legend(override.aes = list(linewidth = 1.3, alpha = 1))
   ) +
   theme_project() +
@@ -470,7 +545,7 @@ p_3panel_sub
 save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2)
 ```
 
-Across the three states, the neighborhood around `AL358334.2` ($k = 177$ in `g_diff`) shifts from a densely connected module in Normal tissue ($|\rho| \ge 0.5$) to a sparse, mostly disconnected set in Cancer ($|\rho| \ge 0.5$), creating a sharp sign split in the Differential network ($|Z| \ge 3$). Specifically, `AL358334.2` loses normal co-expression ($Z \le -3$) with down-regulated transcripts (`CLU`, `SNCG`, `SERPINA5`, `CCN5`, `AKR1B15`) while gaining positive co-expression ($Z \ge 3$) with up-regulated transcripts (`DRAIC`, `SIM2`, `BEND4`, `B3GAT1-DT`).
+Across the three states, the neighborhood around `AL358334.2` ($k = 177$ in `g_diff`) shifts from a densely connected module in Normal tissue ($|\rho| \ge 0.5$) to a sparse, mostly disconnected set in Cancer ($|\rho| \ge 0.5$), creating a sharp sign split in the Differential network ($|Z| \ge 3$). Both signs reflect the same loss: in normal tissue, `AL358334.2` is strongly positively correlated with other down-regulated transcripts (e.g. `CLU` $\rho = 0.74$, `SERPINA5` $0.74$, `SNCG` $0.66$) and strongly anti-correlated with up-regulated transcripts (e.g. `DRAIC` $\rho = -0.86$, `BEND4` $-0.79$, `SIM2` $-0.68$). In cancer, both sets of correlations collapse toward zero or weakly invert (`CLU` $-0.48$, `DRAIC` $-0.08$, `BEND4` $0.28$), giving $Z \le -3$ for the former and $Z \ge 3$ for the latter. `AL358334.2` therefore drops out of a coordinated normal-tissue program rather than gaining new tumor partners.
 
 While `AL358334.2` has been reported as differentially expressed in tongue squamous cell carcinoma (Song et al., 2019) and non-small-cell lung cancer lines (Maimaiti et al., 2023), its lack of prior characterization in prostate cancer makes it a strong candidate hub from our `TCGA-PRAD` differential co-expression analysis.
 
@@ -482,6 +557,7 @@ Task 4 hub and overlap tables are exported to `results/`, and the differential g
 write.csv(signed_hub_table, results_path("task4_signed_hubs.csv"), row.names = FALSE)
 write.csv(t3_t4_hub_overlap, results_path("task4_t3_t4_hub_overlap.csv"), row.names = FALSE)
 write.csv(hubs_normal_pos_neg, results_path("task4_triple_hubs.csv"), row.names = FALSE)
+write.csv(edge_change_table, results_path("task4_edge_change_types.csv"), row.names = FALSE)
 
 task4_res <- list(
   z_threshold         = z_threshold,
@@ -494,7 +570,8 @@ task4_res <- list(
   hubs_neg            = hubs_neg,
   signed_hub_table    = signed_hub_table,
   t3_t4_hub_overlap   = t3_t4_hub_overlap,
-  hubs_normal_pos_neg = hubs_normal_pos_neg
+  hubs_normal_pos_neg = hubs_normal_pos_neg,
+  edge_change_table   = edge_change_table
 )
 
 saveRDS(task4_res, data_path("task4_diff_networks.rds"))

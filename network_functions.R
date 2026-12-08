@@ -135,6 +135,36 @@ find_hubs <- function(g, fraction = hub_fraction) {
   sort(k[k >= cutoff], decreasing = TRUE)
 }
 
+# Global clustering, mean shortest path length, and maximum degree of a network
+network_stats <- function(g) {
+  c(
+    clustering  = igraph::transitivity(g, type = "global"),
+    path_length = igraph::mean_distance(g),
+    max_degree  = max(igraph::degree(g))
+  )
+}
+
+# Compare a network against n_random Erdos-Renyi G(n, m) graphs with the same
+# node and edge counts (small-world check and justification for hub analysis).
+# Uses the RNG: call set.seed() beforehand for reproducible random graphs.
+random_comparison <- function(g, n_random = 10) {
+  observed        <- network_stats(g)
+  random_networks <- replicate(
+    n_random,
+    network_stats(igraph::sample_gnm(igraph::vcount(g), igraph::ecount(g)))
+  )
+  random <- rowMeans(random_networks)
+
+  data.frame(
+    clustering         = round(observed[["clustering"]], 3),
+    clustering_random  = round(random[["clustering"]], 3),
+    path_length        = round(observed[["path_length"]], 2),
+    path_length_random = round(random[["path_length"]], 2),
+    max_degree         = observed[["max_degree"]],
+    max_degree_random  = round(random[["max_degree"]], 1)
+  )
+}
+
 
 # ---- Community detection ---------------------------------------------------
 

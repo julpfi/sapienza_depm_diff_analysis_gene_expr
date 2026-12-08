@@ -27,7 +27,7 @@ set.seed(random_seed)
 
 # Load Data
 
-We load the matched cohort (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), clinical metadata (`clinical.rds`), somatic mutation table (`maf.rds`), DEG table (`degs.csv`), and hub tables from Tasks 3 and 4, checking sample and gene alignment before network construction.
+We load the matched cohort (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), clinical metadata (`clinical.rds`), somatic mutation table (`maf.rds`), DEG table (`degs.csv`), and the hub sets from the Task 3 and Task 4 network bundles, checking sample and gene alignment before network construction.
 
 ```{r load_task5_data}
 paired_se   <- readRDS(data_path("paired_se.rds"))
@@ -36,14 +36,17 @@ clinical_df <- readRDS(data_path("clinical.rds"))
 maf_data    <- readRDS(data_path("maf.rds"))
 degs        <- read.csv(results_path("degs.csv"), stringsAsFactors = FALSE)
 
-hub_files <- Filter(file.exists, c(
-  triple  = results_path("task4_triple_hubs.csv"),
-  overlap = results_path("task4_t3_t4_hub_overlap.csv"),
-  t3_hubs = results_path("task3_hubs.csv"),
-  t4_hubs = results_path("task4_signed_hubs.csv"),
-  t3_cent = results_path("task3_centrality.csv")
-))
-hub_tables <- lapply(hub_files, read.csv, stringsAsFactors = FALSE)
+task3_res <- readRDS(data_path("task3_networks.rds"))
+task4_res <- readRDS(data_path("task4_diff_networks.rds"))
+
+# Top-5% degree hub sets (Ensembl IDs) from Task 3 and Task 4
+hub_sets <- list(
+  t3_cancer = names(task3_res$hubs_cancer),
+  t3_normal = names(task3_res$hubs_normal),
+  t4_diff   = names(task4_res$hubs_diff),
+  t4_pos    = names(task4_res$hubs_pos),
+  t4_neg    = names(task4_res$hubs_neg)
+)
 
 sample_metadata <- as.data.frame(SummarizedExperiment::colData(paired_se))
 gene_symbol     <- setNames(
@@ -54,7 +57,8 @@ gene_symbol     <- setNames(
 deg_ids <- degs$gene_id
 stopifnot(
   identical(colnames(vst_expr), rownames(sample_metadata)),
-  all(deg_ids %in% rownames(vst_expr))
+  all(deg_ids %in% rownames(vst_expr)),
+  all(unlist(hub_sets) %in% deg_ids)
 )
 
 paired_cancer_samples <- rownames(sample_metadata)[sample_metadata$condition == "cancer"]
@@ -64,8 +68,9 @@ cat(
   "Loaded DEGs:", length(deg_ids),
   "| Paired cancer samples:", length(paired_cancer_samples),
   "| MAF rows:", nrow(maf_data),
-  "| Hub tables loaded:", length(hub_tables), "\n"
+  "| Unique hubs (Tasks 3-4):", length(unique(unlist(hub_sets))), "\n"
 )
+lengths(hub_sets)
 ```
 
 # Inspect Somatic Mutation Counts
@@ -243,30 +248,9 @@ plot_psn_and_matrix(
 Louvain clustering splits the `52` paired tumor samples into three communities (`C1: 15`, `C2: 19`, `C3: 18`; modularity `0.3935`), producing clear diagonal blocks in the reordered similarity matrix alongside weaker cross-community links.
 
 ```{r hub_boxplots, fig.width=11, fig.height=5.3}
-extract_gene_ids <- function(df, expr_rownames, sym_map) {
-  if (is.null(df) || nrow(df) == 0) return(character(0))
-  id_col <- intersect(
-    c("gene_id", "ensembl_id", "Ensembl_ID", "gene", "symbol", "gene_name", "Hugo_Symbol"),
-    colnames(df)
-  )[1]
-  if (is.na(id_col)) return(character(0))
-  vals <- unique(as.character(df[[id_col]]))
-  vals <- vals[!is.na(vals) & nzchar(vals)]
-  if (all(vals %in% expr_rownames)) return(vals)
-  sym_to_id <- setNames(names(sym_map), unname(sym_map))
-  mapped <- unique(na.omit(unname(sym_to_id[vals])))
-  intersect(mapped, expr_rownames)
-}
-
-hub_pool_list <- lapply(names(hub_tables), function(nm) {
-  ids <- extract_gene_ids(hub_tables[[nm]], rownames(expr_z), gene_symbol)
-  if (length(ids) == 0) return(NULL)
-  data.frame(gene_id = ids, source = nm, stringsAsFactors = FALSE)
-})
-hub_pool_df <- do.call(rbind, hub_pool_list)
-stopifnot(!is.null(hub_pool_df), nrow(hub_pool_df) > 0)
-
-hub_sources <- tapply(hub_pool_df$source, hub_pool_df$gene_id, paste, collapse = "+")
+# Pool of Task 3/4 hubs, labeled with every hub set each gene belongs to
+hub_pool_df <- utils::stack(hub_sets)
+hub_sources <- tapply(as.character(hub_pool_df$ind), hub_pool_df$values, paste, collapse = "+")
 all_hub_ids <- names(hub_sources)
 
 comm_int <- as.integer(membership_expr)
@@ -294,8 +278,11 @@ anova_res$FDR <- stats::p.adjust(anova_res$p_value, method = "BH")
 anova_res <- anova_res[order(anova_res$F_stat, decreasing = TRUE), ]
 rownames(anova_res) <- NULL
 
+cat("Hubs tested:", nrow(anova_res), "| FDR < 0.05:", sum(anova_res$FDR < 0.05), "\n")
+
 top_n    <- min(10, nrow(anova_res))
 top_hubs <- anova_res[seq_len(top_n), ]
+top_hubs[, setdiff(colnames(top_hubs), c("gene_id", "p_value"))]
 
 plot_df <- do.call(rbind, lapply(seq_len(top_n), function(i) {
   gid <- top_hubs$gene_id[i]
@@ -330,7 +317,13 @@ p_hub_boxplots
 save_plot(p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3)
 ```
 
-Across the top community-differentiating hub genes, the three expression subgroups show distinct shifts in standardized expression, illustrating why primary prostate tumors should not be treated as transcriptionally uniform in precision medicine. Within-cluster dispersion also differs across subgroups (tightest in `C2` and broader in `C3` across these hubs) reflecting unequal transcriptional heterogeneity among tumor communities.
+We test the `86` unique Task 3/4 hubs (top-5% degree in the cancer, normal, differential, positive, or negative networks) for expression differences across the three communities with one-way ANOVA. `64` differ at `FDR < 0.05`; because the communities were derived from the same DEG profiles, these p-values are descriptive rankings rather than independent tests.
+
+The top ten hubs split into two opposite programs:
+
+- **`C2`** shows high expression of up-regulated differential hubs (`OTX1`, `TFF3`, `UNC5A`, `PDLIM5`), all of which lose their normal co-expression links in the differential network (`t4_neg`).
+- **`C3`** shows high expression of six Task 3 cancer-only hubs (`LINC00958`, `CERS3-AS1`, `CYP4B1`, `S100A14`, `GSTP1`, `C2orf88`), all down-regulated in tumor vs. normal tissue, so `C3` tumors retain more of a normal-like expression program. `GSTP1` is silenced by promoter hypermethylation in most prostate cancers, so its higher expression in `C3` may partly reflect benign-tissue admixture (lower tumor purity) rather than a distinct tumor biology.
+- **`C1`** lies below average on all ten genes and is the most homogeneous community (SD `0.81` vs. `0.96` in `C2` and `0.98` in `C3`).
 
 # Somatic Mutation PSN & Similarity Network Fusion (SNF)
 
@@ -423,16 +416,7 @@ All `52` paired patients are recorded as `Alive` (`0` mortality events in follow
 To test whether patient stratification can be recovered from the `27` top-5% cancer co-expression hubs (`hub_fraction = 0.05` from Task 3) rather than all `552` DEGs, we rebuild the tumor expression PSN restricted to those `27` hubs and compare its Louvain communities against the all-DEG expression PSN.
 
 ```{r cancer_hub_psn, fig.width=10, fig.height=4.5}
-stopifnot("t3_hubs" %in% names(hub_tables))
-t3_df <- hub_tables[["t3_hubs"]]
-t3_cancer_df <- if ("hub_type" %in% colnames(t3_df)) {
-  t3_df[t3_df$hub_type %in% c("cancer only", "common"), , drop = FALSE]
-} else {
-  t3_df
-}
-
-hub_ids_psn <- extract_gene_ids(t3_cancer_df, rownames(vst_expr), gene_symbol)
-stopifnot(length(hub_ids_psn) >= 2)
+hub_ids_psn <- hub_sets$t3_cancer
 
 hub_expr_mat <- as.matrix(vst_expr[hub_ids_psn, paired_cancer_samples, drop = FALSE])
 colnames(hub_expr_mat) <- paired_patients
