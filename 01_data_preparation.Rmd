@@ -170,14 +170,11 @@ if (file.exists(clinical_cache_path)) {
 
 ```{r get_mutation_data}
 maf_cache_path <- data_path("maf.rds")
-short_dl_dir   <- data_path("GDCdata")
 
 if (file.exists(maf_cache_path)) {
   message("Loading cached MAF object: ", maf_cache_path)
   maf_data <- readRDS(maf_cache_path)
 } else {
-  dir.create(short_dl_dir, recursive = TRUE, showWarnings = FALSE)
-
   maf_query <- TCGAbiolinks::GDCquery(
     project       = project_specifier,
     data.category = "Simple Nucleotide Variation",
@@ -194,7 +191,7 @@ if (file.exists(maf_cache_path)) {
       {
         TCGAbiolinks::GDCdownload(
           query           = maf_query,
-          directory       = short_dl_dir,
+          directory       = target_download_dir,
           method          = "api",
           files.per.chunk = 5
         )
@@ -222,7 +219,7 @@ if (file.exists(maf_cache_path)) {
 
   maf_data <- TCGAbiolinks::GDCprepare(
     query     = maf_query,
-    directory = short_dl_dir
+    directory = target_download_dir
   )
   saveRDS(maf_data, maf_cache_path)
   cat("Saved cached MAF to:", maf_cache_path, "| rows:", nrow(maf_data), "\n")

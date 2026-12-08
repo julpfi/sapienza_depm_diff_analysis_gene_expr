@@ -16,10 +16,11 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, shared network helpers (Fisher Z differences, network construction, degree distribution, scale-free check, hubs) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
 
 ```{r config}
 source("config.R")
+source("network_functions.R")
 check_and_load_packages(required_packages)
 set.seed(random_seed)
 ```
@@ -85,21 +86,15 @@ We compute pairwise Fisher $z$-transformed correlation differences between `canc
 n_cancer <- length(cancer_samples)
 n_normal <- length(normal_samples)
 
-# Clip correlations slightly inside (-1, 1) so Fisher's z stays finite
-r_c <- pmin(pmax(cor_cancer[deg_ids, deg_ids], -0.999999), 0.999999)
-r_n <- pmin(pmax(cor_normal[deg_ids, deg_ids], -0.999999), 0.999999)
+# Z_ij = (z_cancer - z_normal) / sqrt(1 / (n_cancer - 3) + 1 / (n_normal - 3))
+z_diff <- fisher_z_diff(
+  cor_a = cor_cancer[deg_ids, deg_ids],
+  cor_b = cor_normal[deg_ids, deg_ids],
+  n_a   = n_cancer,
+  n_b   = n_normal
+)
 
-z_c     <- 0.5 * log((1 + r_c) / (1 - r_c))
-z_n     <- 0.5 * log((1 + r_n) / (1 - r_n))
-se_diff <- sqrt(1 / (n_cancer - 3) + 1 / (n_normal - 3))
-
-z_diff <- (z_c - z_n) / se_diff
-diag(z_diff) <- 0
-
-adj_diff <- (abs(z_diff) >= z_threshold) * 1
-diag(adj_diff) <- 0
-
-g_diff <- graph_from_adjacency_matrix(adj_diff, mode = "undirected")
+g_diff <- build_network(z_diff, z_threshold, sign = "abs")
 
 cat(
   "Differential network (|Z| >=", z_threshold,
@@ -115,22 +110,6 @@ cat(
 Global topological metrics of `g_diff` are computed with the same definitions used for the condition-specific networks in `03_coexpression_networks.Rmd`.
 
 ```{r diff_network_overview}
-network_overview <- function(g) {
-  k <- degree(g)
-  data.frame(
-    nodes         = vcount(g),
-    edges         = ecount(g),
-    density       = round(edge_density(g), 4),
-    mean_degree   = round(mean(k), 1),
-    median_degree = median(k),
-    max_degree    = max(k),
-    isolated      = round(sum(k == 0) / vcount(g), 3),
-    lcc_fraction  = round(max(components(g)$csize) / vcount(g), 3),
-    clustering    = round(transitivity(g, type = "global"), 3),
-    path_length   = round(mean_distance(g), 2)
-  )
-}
-
 t(network_overview(g_diff))
 ```
 
@@ -143,31 +122,6 @@ Global clustering is much lower than in the condition-specific graphs (`0.181` v
 We check whether the differential degree distribution follows a power law using log–log linear regression and maximum-likelihood tail fitting with a Kolmogorov–Smirnov test (`fit_power_law()`).
 
 ```{r diff_scale_free}
-degree_distribution <- function(g) {
-  k  <- degree(g)
-  dd <- as.data.frame(table(k[k > 0]))
-  colnames(dd) <- c("k", "count")
-  dd$k <- as.numeric(as.character(dd$k))
-  dd$p <- dd$count / vcount(g)
-  dd
-}
-
-check_scale_free <- function(g) {
-  k  <- degree(g)
-  dd <- degree_distribution(g)
-
-  loglog_fit <- lm(log10(p) ~ log10(k), data = dd)
-  powerlaw   <- fit_power_law(k[k > 0], implementation = "plfit", p.value = TRUE)
-
-  data.frame(
-    gamma_loglog = round(-unname(coef(loglog_fit)[2]), 2),
-    r2_loglog    = round(summary(loglog_fit)$r.squared, 4),
-    gamma_mle    = round(powerlaw$alpha, 2),
-    k_min        = powerlaw$xmin,
-    ks_p_value   = round(powerlaw$KS.p, 4)
-  )
-}
-
 check_scale_free(g_diff)
 ```
 
@@ -198,19 +152,8 @@ The log–log plot confirms departure from a straight power-law line, staying re
 Splitting differential edges into gained/strengthened (`Z >= z_threshold`) and lost/inverted (`Z <= -z_threshold`) subnetworks separates hubs driven by positive tumor co-expression shifts from hubs dominated by loss of normal coordination.
 
 ```{r diff_signed_subnetworks}
-find_hubs <- function(g, fraction = hub_fraction) {
-  k      <- degree(g)
-  cutoff <- quantile(k[k > 0], 1 - fraction)
-  sort(k[k >= cutoff], decreasing = TRUE)
-}
-
-adj_pos <- (z_diff >= z_threshold) * 1
-adj_neg <- (z_diff <= -z_threshold) * 1
-diag(adj_pos) <- 0
-diag(adj_neg) <- 0
-
-g_diff_pos <- graph_from_adjacency_matrix(adj_pos, mode = "undirected")
-g_diff_neg <- graph_from_adjacency_matrix(adj_neg, mode = "undirected")
+g_diff_pos <- build_network(z_diff, z_threshold, sign = "positive")
+g_diff_neg <- build_network(z_diff, z_threshold, sign = "negative")
 
 hubs_pos  <- find_hubs(g_diff_pos)
 hubs_neg  <- find_hubs(g_diff_neg)
@@ -258,12 +201,6 @@ Almost all `negative_only` hubs are up-regulated in cancer (`24/25`), losing or 
 We compare the top-5% Task 4 differential hub sets (`hubs_diff`, `hubs_pos`, `hubs_neg`, and the union `signed_all`) against the Task 3 condition-specific hub sets (`hubs_cancer` and `hubs_normal`).
 
 ```{r compare_task4_task3_hubs}
-jaccard <- function(a, b) {
-  denom <- length(union(a, b))
-  if (denom == 0) return(0)
-  length(intersect(a, b)) / denom
-}
-
 signed_all_hubs <- signed_hub_table$gene_id
 
 task4_hub_sets <- list(
@@ -376,20 +313,13 @@ node_fill_vals <- c(
   "Down-regulated" = regulation_colors[["Down-regulated"]]
 )
 
-make_sub_edges <- function(mat, ids, cutoff, mode = c("abs", "signed_pos", "signed_neg")) {
-  mode  <- match.arg(mode)
+# Edge table (with layout coordinates) of the subnetwork on `ids`, using the same
+# thresholding rule as build_adjacency() (sign = "abs", "positive" or "negative")
+make_sub_edges <- function(mat, ids, cutoff, sign = c("abs", "positive", "negative")) {
   sub_m <- mat[ids, ids, drop = FALSE]
-  idx   <- which(upper.tri(sub_m), arr.ind = TRUE)
+  adj   <- build_adjacency(sub_m, cutoff, sign = sign)
+  idx   <- which(upper.tri(adj) & adj == 1, arr.ind = TRUE)
   vals  <- sub_m[idx]
-
-  keep <- switch(
-    mode,
-    abs        = abs(vals) >= cutoff,
-    signed_pos = vals >= cutoff,
-    signed_neg = vals <= -cutoff
-  )
-  idx  <- idx[keep, , drop = FALSE]
-  vals <- vals[keep]
 
   if (nrow(idx) == 0) {
     return(data.frame(
@@ -460,12 +390,12 @@ build_state_panel <- function(edge_df, panel_title, edge_col, width_range = c(0.
     )
 }
 
-edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, mode = "abs")
-edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, mode = "abs")
+edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, sign = "abs")
+edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, sign = "abs")
 
-edges_diff_pos_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, mode = "signed_pos") %>%
+edges_diff_pos_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "positive") %>%
   dplyr::mutate(rewire_dir = "Gained/strengthened (Z >= 3)")
-edges_diff_neg_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, mode = "signed_neg") %>%
+edges_diff_neg_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "negative") %>%
   dplyr::mutate(rewire_dir = "Lost/inverted (Z <= -3)")
 edges_diff_sub <- dplyr::bind_rows(edges_diff_pos_sub, edges_diff_neg_sub)
 

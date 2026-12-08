@@ -16,10 +16,11 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Shared project settings, paths, network thresholds, and color palettes are loaded from `config.R`, shared network helpers (construction, degree distribution, scale-free check, hubs, Louvain) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
 
 ```{r config}
 source("config.R")
+source("network_functions.R")
 check_and_load_packages(required_packages)
 set.seed(random_seed)
 ```
@@ -68,69 +69,7 @@ cat(
 
 # Network Helper Functions
 
-Helper functions build binary adjacency matrices and undirected `igraph` networks, compute summary metrics, evaluate set overlap (Jaccard index), tabulate degree distributions, and extract top-degree hubs.
-
-```{r network_helper_functions}
-# Binary adjacency: a_ij = 1 if |rho_ij| >= threshold, zero diagonal (no self-loops)
-build_adjacency <- function(cor_matrix, threshold) {
-  adj <- (abs(cor_matrix) >= threshold) * 1
-  diag(adj) <- 0
-  adj
-}
-
-# Undirected, unweighted graph from a correlation matrix and hard threshold
-build_network <- function(cor_matrix, threshold) {
-  graph_from_adjacency_matrix(build_adjacency(cor_matrix, threshold), mode = "undirected")
-}
-
-# Compact summary used in threshold sweeps
-network_summary <- function(g) {
-  k <- degree(g)
-  data.frame(
-    edges        = ecount(g),
-    density      = round(edge_density(g), 4),
-    mean_degree  = round(mean(k), 2),
-    isolated     = sum(k == 0) / vcount(g),
-    components   = sum(components(g)$csize > 1),
-    lcc_fraction = round(max(components(g)$csize) / vcount(g), 4)
-  )
-}
-
-# Upper triangle of a symmetric matrix (each unordered pair once)
-upper_values <- function(m) m[upper.tri(m)]
-
-# Jaccard index for logical vectors or character/ID sets
-jaccard <- function(a, b) {
-  if (is.logical(a)) {
-    denom <- sum(a | b)
-    if (denom == 0) return(0)
-    sum(a & b) / denom
-  } else {
-    denom <- length(union(a, b))
-    if (denom == 0) return(0)
-    length(intersect(a, b)) / denom
-  }
-}
-
-# Empirical degree distribution P(k) = N(k) / N across connected nodes (k > 0)
-degree_distribution <- function(g, condition) {
-  k <- degree(g)
-  degree_distro <- as.data.frame(table(k[k > 0]))
-  colnames(degree_distro) <- c("k", "count")
-
-  degree_distro$k         <- as.numeric(as.character(degree_distro$k))
-  degree_distro$p         <- degree_distro$count / vcount(g)
-  degree_distro$condition <- condition
-  degree_distro
-}
-
-# Hubs = connected nodes at or above the (1 - fraction) degree quantile (ties kept)
-find_hubs <- function(g, fraction = hub_fraction) {
-  k      <- degree(g)
-  cutoff <- quantile(k[k > 0], 1 - fraction)
-  sort(k[k >= cutoff], decreasing = TRUE)
-}
-```
+Shared helpers from `network_functions.R` are used throughout: `build_adjacency()` / `build_network()` (binary adjacency and undirected `igraph` network from a thresholded matrix), `network_summary()` and `network_overview()` (topology metrics), `upper_values()` and `jaccard()` (pairwise values and set overlap), `degree_distribution()` and `check_scale_free()` (degree distribution and power-law check), `find_hubs()` (top-degree hubs), and `run_louvain()` (seeded Louvain clustering).
 
 # Co-expression Measure
 
@@ -388,22 +327,6 @@ We summarize global topology for the `cancer` and `normal` Spearman networks on 
 degree_cancer <- degree(g_cancer)
 degree_normal <- degree(g_normal)
 
-network_overview <- function(g) {
-  k <- degree(g)
-  data.frame(
-    nodes         = vcount(g),
-    edges         = ecount(g),
-    density       = round(edge_density(g), 4),
-    mean_degree   = round(mean(k), 1),
-    median_degree = median(k),
-    max_degree    = max(k),
-    isolated      = round(sum(k == 0) / vcount(g), 3),
-    lcc_fraction  = round(max(components(g)$csize) / vcount(g), 3),
-    clustering    = round(transitivity(g, type = "global"), 3),
-    path_length   = round(mean_distance(g), 2)
-  )
-}
-
 t(rbind(
   cancer = network_overview(g_cancer),
   normal = network_overview(g_normal)
@@ -421,22 +344,6 @@ $$\log_{10} P(k) = -\gamma \log_{10} k + c$$
 We check both the log–log linear regression fit and a maximum-likelihood power-law tail fit (`fit_power_law()`) with a Kolmogorov–Smirnov (`KS`) goodness-of-fit test ($p > 0.05$ means a power law is not rejected).
 
 ```{r scale_free_check}
-check_scale_free <- function(g) {
-  k  <- degree(g)
-  dd <- degree_distribution(g, "")
-
-  loglog_fit <- lm(log10(p) ~ log10(k), data = dd)
-  powerlaw   <- fit_power_law(k[k > 0], implementation = "plfit", p.value = TRUE)
-
-  data.frame(
-    gamma_loglog = round(-unname(coef(loglog_fit)[2]), 2),
-    r2_loglog    = round(summary(loglog_fit)$r.squared, 4),
-    gamma_mle    = round(powerlaw$alpha, 2),
-    k_min        = powerlaw$xmin,
-    ks_p_value   = round(powerlaw$KS.p, 4)
-  )
-}
-
 rbind(
   cancer = check_scale_free(g_cancer),
   normal = check_scale_free(g_normal)
@@ -741,17 +648,15 @@ Comparing the top 5% of nodes by non-degree centrality against degree hubs (`hub
 Because both co-expression networks are modular, global statistics alone do not show how DEGs group into local neighborhoods. We apply Louvain modularity optimization to partition connected nodes into co-expressed modules and track where condition-specific hubs fall.
 
 ```{r community_hub_ggplot, fig.width=10, fig.height=4.8}
-get_comm_object <- function(g, resolution = 1.0, seed_louvain = TRUE) {
-  if (seed_louvain) set.seed(random_seed)
-  g_sub <- induced_subgraph(g, V(g)[degree(g) > 0])
-  comm  <- cluster_louvain(g_sub, resolution = resolution)
-  list(g_sub = g_sub, comm = comm)
+# Louvain on connected nodes only (isolated genes cannot belong to a module)
+get_comm_object <- function(g, resolution = 1.0) {
+  run_louvain(g, resolution = resolution, drop_isolated = TRUE)
 }
 
 plot_communities <- function(g, hub_ids, title_txt, resolution = 1.0,
-                             seed_louvain = TRUE, show_res = TRUE, non_hub_alpha = 0.25) {
-  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = seed_louvain)
-  g_sub   <- res_obj$g_sub
+                             show_res = TRUE, non_hub_alpha = 0.25) {
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g
   comm    <- res_obj$comm
   memb    <- factor(membership(comm))
   n_com   <- nlevels(memb)
@@ -840,8 +745,8 @@ comm_resolution <- 0.50
 min_comm_size   <- 15
 
 comm_cardinality_table <- function(g, hub_ids, condition_label, resolution = comm_resolution) {
-  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = TRUE)
-  g_sub   <- res_obj$g_sub
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g
   memb    <- membership(res_obj$comm)
   names_v <- V(g_sub)$name
 
@@ -897,8 +802,8 @@ t3_hub_symbols <- sort(unique(na.omit(unname(gene_symbol[all_t3_hubs]))))
 
 ```{r enrich_large_communities, fig.width=10, fig.height=7.5}
 extract_large_comm_lists <- function(g, condition_label, resolution = comm_resolution, min_nodes = min_comm_size) {
-  res_obj <- get_comm_object(g, resolution = resolution, seed_louvain = TRUE)
-  g_sub   <- res_obj$g_sub
+  res_obj <- get_comm_object(g, resolution = resolution)
+  g_sub   <- res_obj$g
   memb    <- membership(res_obj$comm)
   sizes   <- table(memb)
   big_ids <- as.integer(names(sizes[sizes >= min_nodes]))
