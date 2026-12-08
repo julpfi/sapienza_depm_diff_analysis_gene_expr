@@ -65,16 +65,18 @@ z_threshold <- 3                      # hard threshold on Fisher |Z|
 
 
 # ---- Color palettes ----------------------------------------------------------
+# Hues are checked for separation under deutan/protan/tritan color-blindness
+# simulation (colorspace); no light yellow-orange, which reads poorly on white.
 
+# Single-series plots: data marks in `primary`, fitted/trend lines in `accent`
 color_palette <- c(
-  primary   = "orange",
-  secondary = "navy",
-  tertiary  = "tomato",
-  neutral   = "grey"
+  primary = "royalblue4",
+  accent  = "darkorange3",
+  neutral = "grey"
 )
 
 condition_colors <- c(
-  cancer = "orange",
+  cancer = "darkorange3",
   normal = "steelblue"
 )
 
@@ -86,21 +88,22 @@ regulation_colors <- c(
 
 edge_colors <- c(
   "both"          = "steelblue",
-  "Pearson only"  = "orange",
-  "Spearman only" = "#009E73",
+  "Pearson only"  = "darkorange3",
+  "Spearman only" = "seagreen",
   "no edge"       = "grey85"
 )
 
 hub_colors <- c(
   "cancer-only hub" = condition_colors[["cancer"]],
   "normal-only hub" = condition_colors[["normal"]],
-  "common hub"      = "limegreen",
+  "common hub"      = "seagreen",
   "no hub"          = "grey"
 )
 
-# Discrete cluster colors and similarity heatmap ramp (Task 5 PSNs)
-cluster_colors <- c("steelblue", "orange", "#009E73", "tomato", "navy", "goldenrod")
-heatmap_colors <- grDevices::colorRampPalette(c("white", "orange", "firebrick"))(50)
+# Discrete cluster colors (color-blind safe order) and a single-hue
+# sequential ramp (white = no similarity -> dark blue = high) for PSN matrices
+cluster_colors <- c("dodgerblue3", "darkorange3", "seagreen", "palevioletred3", "skyblue2", "goldenrod3")
+heatmap_colors <- grDevices::colorRampPalette(c("white", "lightsteelblue1", "steelblue", "navy"))(50)
 
 
 # ---- Plot theme and export helpers -------------------------------------------
