@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, thresholds, and color palettes are loaded from `config.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Project settings, thresholds and color palettes are loaded from `config.R`, and the packages installed in `01_data_preparation.Rmd` are attached.
 
 ```{r config}
 source("config.R")
@@ -26,7 +26,7 @@ set.seed(random_seed)
 
 # Load Data
 
-We load the matched tumor–normal `SummarizedExperiment` (`paired_se`) built in `01_data_preparation.Rmd`, holding raw unstranded STAR counts, sample metadata, and Ensembl/HGNC gene annotations across 52 paired patients (104 samples).
+We load the matched tumor–normal dataset (`paired_se`) from `01_data_preparation.Rmd`. It contains the raw counts, the sample metadata and the gene annotation for the 52 paired patients (104 samples).
 
 ```{r load_data}
 paired_se <- readRDS(data_path("paired_se.rds"))
@@ -38,11 +38,11 @@ table(paired_se$condition)
 
 # DESeq2 Pipeline
 
-Differential expression is modeled on **raw counts** with `DESeq2` using the paired Negative Binomial GLM `~ patient + condition`. Including `patient` treats each donor as their own control, absorbing patient covariates such as age and sequencing plate. `normal` is the reference level so positive fold changes indicate up-regulation in `cancer` versus `normal` tissue.
+Differential expression is estimated with DESeq2 on the raw counts, using the paired design `~ patient + condition`. Including the patient means that each patient serves as their own control, so differences between patients, such as age or sequencing plate, do not affect the comparison. As `normal` is the reference level, a positive fold change means higher expression in cancer.
 
 ## Low-Expression Filter
 
-Genes with very few reads are dominated by sampling noise, yielding unstable fold-change estimates and adding unnecessary multiple testing. We keep genes with at least 10 reads in at least 10 samples.
+Genes with very few reads mostly reflect sampling noise. Their fold changes are unstable, and they add tests without adding information. We therefore keep only genes with at least 10 reads in at least 10 samples.
 
 ```{r filter_low_expression}
 dds <- DESeqDataSet(paired_se, design = ~ patient + condition)
@@ -57,9 +57,9 @@ cat("Genes before filter:", length(keep), "| after filter:", nrow(dds), "\n")
 
 `DESeq()` runs three steps:
 
-1. `estimateSizeFactors()`: median-of-ratios normalization across samples
-2. `estimateDispersions()`: empirical Bayes shrinkage of gene-wise dispersion around the mean–variance trend
-3. `nbinomWaldTest()`: Negative Binomial GLM fit per gene and Wald test on `condition` (`cancer` vs. `normal`), with Benjamini–Hochberg (`BH`) FDR adjustment (`padj`)
+1. `estimateSizeFactors()` corrects for different sequencing depths with the median-of-ratios method.
+2. `estimateDispersions()` estimates the variability of each gene and shrinks it toward the trend of genes with similar expression (empirical Bayes).
+3. `nbinomWaldTest()` fits a negative binomial model per gene and tests the effect of the condition (cancer vs. normal) with a Wald test. The p-values are adjusted for multiple testing with the Benjamini–Hochberg method (`padj`).
 
 ```{r cached_deseq}
 # Load cached DESeq2 fit if available (set force_deseq <- TRUE in config.R to refit)
@@ -80,7 +80,7 @@ head(res_df[, c("log2FoldChange", "pvalue", "padj")])
 
 # Threshold Selection
 
-Loose cutoffs (`padj <= 0.05` and $|\text{FC}| \ge 1.2$, i.e. $|\log_2\text{FC}| \ge 0.263$) return thousands of genes in a 52-pair cohort. To select a focused set of hundreds of strongly dysregulated genes for downstream network analysis, we inspect DEG counts across a grid of `padj` and $|\log_2\text{FC}|$ thresholds.
+The thresholds suggested in the task (adjusted p-value $\le 0.05$ and $|\text{FC}| \ge 1.2$, i.e. $|\log_2\text{FC}| \ge 0.26$) return more than 12,000 genes for our 52 pairs. To obtain a smaller set of a few hundred strongly changed genes for the network analysis, we count the DEGs for a grid of stricter thresholds. Each cell of the plot shows the number of DEGs for one combination of adjusted p-value and fold change. The color scale is logarithmic, and the framed cell marks the thresholds we use.
 
 ```{r threshold_grid}
 padj_grid <- c(0.05, 0.01, 0.001)
@@ -96,20 +96,26 @@ z_mat <- sapply(fc_grid, function(fc) {
 df_grid <- expand.grid(padj = padj_grid, log2FC = fc_grid)
 df_grid$DEGs <- as.vector(z_mat)
 
+# Cell of the thresholds used in this project
+df_sel <- subset(df_grid, padj == padj_thresh & abs(log2FC - lfc_thresh) < 1e-9)
+
 p_grid_padj_log2FC <- ggplot(
   df_grid,
   aes(x = factor(round(log2FC, 2)), y = factor(padj), fill = DEGs)
 ) +
   geom_tile(color = "white") +
-  # Dark text on light cells, white text on dark cells
+  # Outline the selected thresholds
+  geom_tile(data = df_sel, fill = NA, color = "grey25", linewidth = 1.2) +
+  # Dark text on light cells, white text on dark cells (midpoint on the log scale)
   geom_text(
-    aes(label = DEGs, color = DEGs > max(DEGs) / 2),
+    aes(label = DEGs, color = log10(DEGs) > mean(range(log10(DEGs)))),
     size = 3.5, fontface = "bold", show.legend = FALSE
   ) +
   scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black")) +
-  scale_fill_distiller(
-    palette = "Blues", direction = 1,
-    guide   = guide_colourbar(barwidth = grid::unit(12, "lines"))
+  # Log scale, so the smaller counts near our choice get distinct shades
+  scale_fill_gradient(
+    low = "lightsteelblue1", high = "royalblue4", trans = "log10",
+    guide = guide_colourbar(barwidth = grid::unit(12, "lines"))
   ) +
   labs(
     title = "Number of DEGs by Thresholds",
@@ -142,11 +148,11 @@ cat(sprintf(
 ))
 ```
 
-Using `padj <= `r padj_thresh`` and `|log2FC| >= `r round(lfc_thresh, 4)`` (4-fold change) selects **`r n_degs` DEGs** (`r n_up` up-regulated and `r n_down` down-regulated in cancer vs. normal tissue).
+We use an adjusted p-value of at most `r padj_thresh` and an absolute log2 fold change of at least `r round(lfc_thresh, 2)`, which corresponds to a 4-fold change. This selects `r n_degs` DEGs, of which `r n_up` are up-regulated and `r n_down` are down-regulated in cancer. At this fold change, the stricter p-value thresholds barely change the number of DEGs, so the selection is mainly driven by the size of the change.
 
 # DEGs and Volcano Plot
 
-Genes passing independent filtering are labeled `Up-regulated`, `Down-regulated`, or `Not Significant` to plot fold change against statistical significance.
+Each gene is labeled as up-regulated, down-regulated or not significant. The volcano plot shows the log2 fold change against the significance ($-\log_{10}$ of the adjusted p-value), and the dashed lines mark the two thresholds. The DEGs are the colored points in the upper left and upper right. Genes without an adjusted p-value, which DESeq2 removes by independent filtering, are not shown.
 
 ```{r classify_degs}
 volcano_df <- res_df[!is.na(res_df$padj) & !is.na(res_df$log2FoldChange), ]
@@ -190,7 +196,7 @@ save_plot(p_volcano, paste0("task2_volcano_plot_log2FC_", lfc_thresh), width = 7
 
 ## Minus-Average Plot
 
-Plotting `log2FoldChange` against mean normalized counts (`baseMean`) checks that fold changes center around zero and shows that DEGs span low, intermediate, and high expression levels rather than coming only from one tail of the abundance distribution.
+The MA plot shows the log2 fold change of each gene against its mean normalized expression. Most genes center around a fold change of zero, as expected after a successful normalization. The DEGs appear at low, medium and high expression levels, so they do not only come from weakly expressed genes with noisy fold changes.
 
 ```{r minus_average_plot, fig.width=7, fig.height=5}
 ma_df <- res_df[!is.na(res_df$baseMean) & res_df$baseMean > 0 & !is.na(res_df$log2FoldChange), ]
@@ -219,7 +225,7 @@ save_plot(p_ma, paste0("task2_ma_plot_log2FC_", lfc_thresh), width = 7, height =
 
 # Variance-Stabilized Data for Downstream Tasks
 
-Correlation and similarity analyses in Tasks 3–5 require normalized values whose variance does not scale with mean abundance. We apply `DESeq2`'s variance-stabilizing transformation (`vst(..., blind = FALSE)`) so size factors and dispersion estimates use the paired design rather than treating genuine tumor–normal differences as noise.
+The correlation and similarity analyses in Tasks 3 to 5 need values whose variance does not depend on the mean expression. We therefore apply the variance-stabilizing transformation of DESeq2 (`vst()`). By setting `blind = FALSE` the transformation uses the paired design, so true tumor–normal differences are not treated as noise.
 
 ```{r vst_transform}
 vsd      <- vst(dds, blind = FALSE)
@@ -236,12 +242,12 @@ vst_sd_df <- data.frame(
 )
 
 p_vst_sd <- ggplot(vst_sd_df, aes(x = rank_mean, y = sd)) +
-  geom_point(color = color_palette[["primary"]], alpha = 0.15, size = 0.8) +
+  geom_point(color = "lightsteelblue3", alpha = 0.2, size = 0.6) +
   geom_smooth(
     method    = "loess",
     se        = FALSE,
-    color     = color_palette[["accent"]],
-    linewidth = 1.2
+    color     = color_palette[["primary"]],
+    linewidth = 1
   ) +
   labs(
     title = "VST: mean-SD relationship",
@@ -253,9 +259,11 @@ p_vst_sd
 save_plot(p_vst_sd, "task2_vst_mean_sd")
 ```
 
+The plot shows the standard deviation of each gene across all samples against the rank of its mean expression. After the transformation, the trend line stays roughly flat (between about 0.5 and 0.85), so the variance no longer grows with the expression level.
+
 # Save Results
 
-The DEG table (`degs.csv`) is written to `results/`, and the full filtered VST matrix (`vst.rds`) is saved to `data/` for Tasks 3–5.
+The DEG table (`degs.csv`) is written to `results/`, and the VST matrix of all filtered genes (`vst.rds`) is saved to `data/` for Tasks 3 to 5.
 
 ```{r save_results}
 degs_out <- data.frame(

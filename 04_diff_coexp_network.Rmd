@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, shared network helpers (Fisher Z differences, network construction, degree distribution, scale-free check, random-graph comparison, hubs) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Project settings and parameters are loaded from `config.R` and the shared network functions from `network_functions.R`. The packages installed in `01_data_preparation.Rmd` are attached.
 
 ```{r config}
 source("config.R")
@@ -27,7 +27,7 @@ set.seed(random_seed)
 
 # Load Data from Previous Tasks
 
-We load the matched cohort (`paired_se`), variance-stabilized expression matrix (`vst_expr`), DEG table (`degs.csv`), and Task 3 network bundle (`task3_networks.rds`), checking alignment across genes and samples.
+We load the matched dataset (`paired_se`), the VST expression matrix, the DEG table and the networks from Task 3 (`task3_networks.rds`), and check that genes and samples are aligned.
 
 ```{r load_task4_data}
 paired_se <- readRDS(data_path("paired_se.rds"))
@@ -80,18 +80,22 @@ cat(
 
 # Differential Co-expression Computation
 
-We compute pairwise Fisher $z$-transformed correlation differences between `cancer` ($n = 52$) and `normal` ($n = 52$) samples across the 552 DEGs, then build the unweighted differential co-expression graph (`g_diff`) by thresholding at $|Z| \ge 3$ (`z_threshold = 3`) with zero diagonal.
+For each pair of DEGs, we compare the Spearman correlation in cancer ($n = 52$) with the one in normal tissue ($n = 52$). Both correlations are Fisher $z$-transformed, and their difference is divided by its standard error, which gives a $Z$-score per gene pair. For Spearman correlations the variance of $z$ is about $1.06/(n-3)$ instead of $1/(n-3)$ (Fieller, Hartley and Pearson, 1957), so we include this factor in the standard error.
+$$Z_{ij} = \frac{z_{ij}^{\text{cancer}} - z_{ij}^{\text{normal}}}{\sqrt{1.06/(n_{\text{cancer}} - 3) + 1.06/(n_{\text{normal}} - 3)}}$$
+Two genes are linked in the differential network if $|Z_{ij}| \ge 3$ (`z_threshold = 3`).
 
 ```{r compute_diff_network}
 n_cancer <- length(cancer_samples)
 n_normal <- length(normal_samples)
 
-# Z_ij = (z_cancer - z_normal) / sqrt(1 / (n_cancer - 3) + 1 / (n_normal - 3))
+# Z_ij = (z_cancer - z_normal) / sqrt(c / (n_cancer - 3) + c / (n_normal - 3))
+# c = 1.06 for Spearman (Fieller, Hartley & Pearson, 1957), 1 for Pearson
 z_diff <- fisher_z_diff(
-  cor_a = cor_cancer[deg_ids, deg_ids],
-  cor_b = cor_normal[deg_ids, deg_ids],
-  n_a   = n_cancer,
-  n_b   = n_normal
+  cor_a      = cor_cancer[deg_ids, deg_ids],
+  cor_b      = cor_normal[deg_ids, deg_ids],
+  n_a        = n_cancer,
+  n_b        = n_normal,
+  var_factor = if (cor_method == "spearman") 1.06 else 1
 )
 
 g_diff <- build_network(z_diff, z_threshold, sign = "abs")
@@ -107,25 +111,25 @@ cat(
 
 ## Network Overview
 
-Global topological metrics of `g_diff` are computed with the same definitions used for the condition-specific networks in `03_coexpression_networks.Rmd`.
+We describe the differential network with the same measures as the co-expression networks in Task 3.
 
 ```{r diff_network_overview}
 t(network_overview(g_diff))
 ```
 
-At $|Z| \ge 3$, the differential network has `7,757` rewired edges across the `552` DEGs (`density = 0.051`, `mean_degree = 28.1`, `median_degree = 20`, `max_degree = 177`), with `98.9%` of genes (`546` of `552`, leaving `6` isolated nodes) in a single connected backbone (`path_length = 2.48`).
+At $|Z| \ge 3$, 6,819 of the 152,076 gene pairs change their correlation significantly between normal and cancer tissue. The network is sparse (density 4.5%) but almost fully connected, as only 9 of the 552 genes have no differential edge. On average a gene has 25 differential partners (median 17), and the most connected gene has 169.
 
-Global clustering is much lower than in the condition-specific graphs (`0.181` vs. `0.58` in cancer and `0.51` in normal tissue), showing that rewired links span across modules rather than forming closed local triangles.
+The clustering coefficient (0.172) is much lower than in the two co-expression networks (0.58 and 0.51). Differential edges therefore rarely form closed triangles, which suggests that they often connect genes from different co-expression modules.
 
 ## Scale-Free Check and Degree Distribution
 
-We check whether the differential degree distribution follows a power law using log–log linear regression and maximum-likelihood tail fitting with a Kolmogorov–Smirnov test (`fit_power_law()`).
+As in Task 3, we check whether the degree distribution follows a power law, using a linear fit on the log–log scale and a maximum-likelihood fit of the tail with a KS test (`fit_power_law()`).
 
 ```{r diff_scale_free}
 check_scale_free(g_diff)
 ```
 
-Across the full degree range, `g_diff` does not follow a global power law (`gamma_loglog = 0.85`, $R^2 = 0.686$, well outside $2 < \gamma < 3$). Although the extreme upper tail ($k \ge 108$) is not rejected by the KS test (`ks_p_value = 0.8728`, `gamma_mle = 8.69`), the high `k_min` cutoff and curved log–log profile show that only the very top differential hubs form a steep tail rather than a scale-free distribution across all nodes.
+Over the full degree range, the differential network does not follow a power law. The log–log fit is shallow ($\gamma = 0.90$, $R^2 = 0.715$) and far from the typical range $2 < \gamma < 3$. Only the extreme upper tail ($k \ge 78$) is consistent with a power law (KS $p = 0.85$), but with a very steep exponent ($\gamma = 6.43$). This tail contains only a handful of the most connected genes, so it does not make the network scale-free.
 
 ```{r diff_degree_distribution_plot, fig.width=5, fig.height=4}
 dd_diff <- degree_distribution(g_diff)
@@ -145,22 +149,22 @@ p_diff_degree
 save_plot(p_diff_degree, "task4_diff_degree_distribution", width = 5, height = 4)
 ```
 
-The log–log plot confirms departure from a straight power-law line, staying relatively flat across low-to-moderate degrees ($k < 20$) before tapering off toward the highest-degree differential hubs.
+The log–log plot shows the same picture. The distribution is fairly flat for low to moderate degrees ($k < 20$) and then drops toward the few genes with the highest degree.
 
 ## Comparison with a Random Network
 
-As for the condition-specific networks in Task 3, we compare `g_diff` against 10 Erdős–Rényi random graphs $G(n, m)$ with the same node and edge counts to check whether its top-degree tail stands out from random connectivity, which justifies hub analysis despite the lack of a global power law.
+As in Task 3, we compare the differential network with 10 random networks with the same number of nodes and edges. This shows whether the most connected genes stand out from what chance would produce, which justifies the hub analysis even without a power law.
 
 ```{r diff_random_comparison}
 set.seed(random_seed)
 random_comparison(g_diff)
 ```
 
-Global clustering of `g_diff` is about 3.5 times the random expectation (`0.181` vs. `0.051`) at a similar mean path length (`2.48` vs. `2.18`), but far below the clustering of the condition-specific networks (`0.58` and `0.51`). Its maximum degree is about four times the random value (`177` vs. `~45`), so differential links concentrate on a few genes. This justifies defining hubs on the top-degree tail even though the degree distribution is not globally scale-free, as in Task 3.
+The clustering coefficient is about 3.8 times higher than in random networks (0.172 vs. 0.045) at a similar path length (2.57 vs. 2.27), but much lower than in the co-expression networks. The maximum degree is about four times the random value (169 vs. about 40), so the differential edges are concentrated on a few genes. As in Task 3, this supports defining hubs as the most connected genes, even though the network is not scale-free.
 
 # Signed Differential Subnetworks and Hubs
 
-Splitting differential edges by the sign of $Z$ separates gene pairs whose correlation is higher in cancer ($Z \ge 3$, positive subnetwork) from pairs whose correlation is lower in cancer ($Z \le -3$, negative subnetwork). The sign of $Z$ only gives the direction of the change, not whether co-expression is gained or lost: $Z \ge 3$ covers both a positive correlation that strengthens and a negative correlation that weakens or flips to positive.
+Splitting the differential edges by the sign of $Z$ separates gene pairs whose correlation is higher in cancer ($Z \ge 3$, positive subnetwork) from pairs whose correlation is lower in cancer ($Z \le -3$, negative subnetwork). The sign only gives the direction of the change, not whether co-expression is gained or lost. For example, $Z \ge 3$ includes a positive correlation that becomes stronger, but also a negative correlation that becomes weaker or turns positive.
 
 ```{r diff_signed_subnetworks}
 g_diff_pos <- build_network(z_diff, z_threshold, sign = "positive")
@@ -179,11 +183,11 @@ cat(
 )
 ```
 
-Splitting by sign gives `3,675` positive edges ($Z \ge 3$, `27` hubs) and `4,082` negative edges ($Z \le -3$, `29` hubs) with only `4` shared hubs, so hubs of increasing and hubs of decreasing correlation are largely distinct.
+The positive subnetwork has 3,203 edges and 26 hubs, and the negative subnetwork has 3,616 edges and 25 hubs. Only 4 genes are hubs in both, so the hubs of increasing and of decreasing correlation are largely different genes.
 
 ## Types of Correlation Change
 
-To interpret the signed subnetworks, each differential edge is classified by how its Spearman correlation changes from normal to cancer tissue: a **sign flip**, the **same sign but stronger** in cancer, or the **same sign but weaker** in cancer.
+To interpret the two subnetworks, we classify each differential edge by how its Spearman correlation changes from normal to cancer tissue. The correlation can change its sign (sign flip), keep its sign and become stronger, or keep its sign and become weaker.
 
 ```{r diff_edge_types}
 upper_idx <- upper.tri(z_diff)
@@ -222,9 +226,13 @@ cat(
 )
 ```
 
-About three quarters of the differential edges in both directions are **sign flips** (`2,751` of `3,675` with $Z \ge 3$ and `3,045` of `4,082` with $Z \le -3$). Only `417` positive edges (`11.3%`) are positive correlations that become stronger in cancer; another `507` (`13.8%`) are negative correlations that weaken. Among the negative edges, `1,020` (`25%`) are positive correlations that weaken and only `17` are negative correlations that strengthen. The differential network is therefore dominated by **inversions of normal correlation structure** rather than by newly gained co-expression.
+About three quarters of the edges in both subnetworks are sign flips (2,411 of 3,203 positive and 2,724 of 3,616 negative edges). Only 370 positive edges (11.6%) are positive correlations that become stronger in cancer, and another 422 (13.2%) are negative correlations that become weaker. Among the negative edges, 878 (24.3%) are positive correlations that become weaker, and only 14 are negative correlations that become stronger. The differential network therefore consists mainly of reversed correlations rather than of newly gained co-expression.
 
-In addition, `3,240` of the `7,757` differential edges (`41.8%`) connect gene pairs that are not linked in either Task 3 network ($|\rho| < 0.5$ in both conditions), so the differential test detects correlation shifts that thresholding the two networks separately would miss.
+In addition, 2,692 of the 6,819 differential edges (39.5%) link gene pairs that are not connected in either Task 3 network ($|\rho| < 0.5$ in both conditions). The differential test therefore finds changes in correlation that thresholding the two networks separately would miss.
+
+## Signed Hubs
+
+The table lists the hubs of the two signed subnetworks with their degree in each subnetwork, whether they are also hubs of the full differential network, and their differential expression from Task 2.
 
 ```{r diff_signed_hub_table}
 signed_hub_table <- data.frame(
@@ -273,11 +281,11 @@ rbind(
 )
 ```
 
-Almost all `negative_only` hubs are up-regulated in cancer (`24/25`), and almost all `positive_only` hubs are down-regulated (`21/23`). Along their signed edges, both groups lose a coordinated normal-tissue pattern rather than acquire new tumor co-expression: edges of `negative_only` hubs move from positive normal correlations to weakly negative ones in cancer (median $\rho$ `0.53` → `-0.18`, `76%` sign flips), whereas edges of `positive_only` hubs move from negative normal correlations to weakly positive ones (median $\rho$ `-0.39` → `0.31`, `72%` sign flips).
+Almost all negative-only hubs are up-regulated in cancer (20 of 21), and almost all positive-only hubs are down-regulated (20 of 22). Along their edges, both groups lose a coordinated pattern from normal tissue rather than gain new partners in cancer. The edges of negative-only hubs go from positive correlations in normal tissue to weakly negative ones in cancer (median $\rho$ from 0.54 to $-0.19$, 77% sign flips). The edges of positive-only hubs go from negative correlations in normal tissue to weakly positive ones (median $\rho$ from $-0.40$ to 0.31, 71% sign flips).
 
 # Comparison with Task 3 Hubs
 
-We compare the top-5% Task 4 differential hub sets (`hubs_diff`, `hubs_pos`, `hubs_neg`, and the union `signed_all`) against the Task 3 condition-specific hub sets (`hubs_cancer` and `hubs_normal`).
+We compare the differential hubs with the hubs of the two co-expression networks from Task 3. On the Task 4 side, we use the hubs of the full differential network, of the positive and of the negative subnetwork, and the union of the signed hubs (47 genes).
 
 ```{r compare_task4_task3_hubs}
 signed_all_hubs <- signed_hub_table$gene_id
@@ -316,11 +324,11 @@ t3_t4_hub_overlap <- dplyr::bind_rows(lapply(names(task4_hub_sets), function(t4_
 t3_t4_hub_overlap
 ```
 
-A majority of normal-network hubs (`17` of `28`, `60.7%`; Jaccard `0.270`) reappear among the `52` signed differential hubs (`signed_all`), compared with only `7` of `27` (`25.9%`; Jaccard `0.097`) for cancer hubs. Specifically, `13` normal hubs rewire negatively (`diff_neg`), `7` rewire positively (`diff_pos`), and `3` belong to both signed subnetworks (`13 + 7 - 17 = 3`), whereas `diff_neg` shares `0` hubs with `hubs_cancer`. Normal prostate co-expression hubs are therefore heavily rewired in tumors, mainly in the direction of lower correlation in cancer ($Z \le -3$).
+Most normal hubs reappear among the 47 signed differential hubs (16 of 28, Jaccard 0.271), compared with only 6 of the 27 cancer hubs (Jaccard 0.088). Of these 16 normal hubs, 12 are hubs of the negative subnetwork, 7 of the positive subnetwork and 3 of both. No cancer hub is a hub of the negative subnetwork. The hubs of the normal network are therefore strongly affected by the changes in cancer, mostly through correlations that become lower in cancer ($Z \le -3$).
 
-# Triple-Intersection Hubs (`Normal`, `diff_pos`, `diff_neg`)
+# Hubs Shared by the Normal Network and Both Signed Subnetworks
 
-We inspect the `3` genes that simultaneously act as hubs in the Task 3 normal network (`hubs_normal`) and in both signed Task 4 subnetworks (`hubs_pos` and `hubs_neg`), alongside their Task 2 differential expression and overall differential hub status (`hubs_diff`).
+Three genes are hubs in the normal network and in both signed subnetworks. The table shows them with their differential expression and whether they are also hubs of the full differential network.
 
 ```{r hubs_in_normal_pos_neg}
 triple_hub_ids <- Reduce(
@@ -346,11 +354,11 @@ hubs_normal_pos_neg <- data.frame(
 hubs_normal_pos_neg
 ```
 
-Unlike `KLK15`, an established prostate cancer kallikrein marker (Yousef et al., 2001), and `TRGV9`, which reflects tumor-infiltrating $\gamma\delta$ T-cell activity across cancers including prostate tumors (Tosolini et al., 2017), `AL358334.2` (`ENSG00000258711`) has not been characterized in dedicated prostate cancer studies, even in `TCGA-PRAD` lncRNA co-expression screens (Gong & Ning, 2020), pointing to it as a candidate uncharacterized lncRNA hub in our cohort.
+Two of them have known links to prostate cancer. KLK15 is a kallikrein that is up-regulated in prostate cancer (Yousef et al., 2001), and TRGV9 reflects tumor-infiltrating $\gamma\delta$ T cells, which have been described in several cancers including prostate cancer (Tosolini et al., 2017). The third gene, the lncRNA AL358334.2 (ENSG00000258711), has not been studied in prostate cancer and does not appear in lncRNA co-expression analyses of TCGA-PRAD either (Gong & Ning, 2020).
 
-# Multi-State Hub Subnetwork (Normal, Cancer, Differential)
+# Subnetwork of the Top Differential Hub
 
-We plot the focal neighborhood around the top differential hub (`AL358334.2` and its top 15 $|Z|$ neighbors) side by side across Normal ($|\rho| \ge 0.5$), Cancer ($|\rho| \ge 0.5$), and Differential ($|Z| \ge 3$) using a shared force-directed layout (`layout_with_fr()`).
+The top differential hub, AL358334.2, and its 15 neighbors with the largest $|Z|$ are shown side by side in the normal network, the cancer network and the differential network. All three panels use the same layout, so each gene keeps its position, and the node colors show whether a gene is up- or down-regulated in cancer.
 
 ```{r diff_top_hub_3panel_subnetwork_plot, fig.width=15, fig.height=5.2}
 top_hub_id <- names(hubs_diff)[1]
@@ -545,13 +553,13 @@ p_3panel_sub
 save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2)
 ```
 
-Across the three states, the neighborhood around `AL358334.2` ($k = 177$ in `g_diff`) shifts from a densely connected module in Normal tissue ($|\rho| \ge 0.5$) to a sparse, mostly disconnected set in Cancer ($|\rho| \ge 0.5$), creating a sharp sign split in the Differential network ($|Z| \ge 3$). Both signs reflect the same loss: in normal tissue, `AL358334.2` is strongly positively correlated with other down-regulated transcripts (e.g. `CLU` $\rho = 0.74$, `SERPINA5` $0.74$, `SNCG` $0.66$) and strongly anti-correlated with up-regulated transcripts (e.g. `DRAIC` $\rho = -0.86$, `BEND4` $-0.79$, `SIM2` $-0.68$). In cancer, both sets of correlations collapse toward zero or weakly invert (`CLU` $-0.48$, `DRAIC` $-0.08$, `BEND4` $0.28$), giving $Z \le -3$ for the former and $Z \ge 3$ for the latter. `AL358334.2` therefore drops out of a coordinated normal-tissue program rather than gaining new tumor partners.
+In normal tissue, the neighborhood of AL358334.2 ($k = 169$ in the differential network) forms a densely connected module. In cancer, almost all of these edges disappear. In the differential network, the edges split into two colors, but both reflect the same loss. In normal tissue, AL358334.2 is strongly positively correlated with other down-regulated genes (e.g. CLU $\rho = 0.74$, SERPINA5 $0.74$, SNCG $0.66$) and strongly negatively correlated with up-regulated genes (e.g. DRAIC $\rho = -0.86$, BEND4 $-0.79$, SIM2 $-0.68$). In cancer, both groups of correlations move toward zero or weakly reverse (CLU $-0.48$, DRAIC $-0.08$, BEND4 $0.28$), which gives $Z \le -3$ for the first group and $Z \ge 3$ for the second. AL358334.2 therefore leaves a coordinated program of normal tissue rather than gaining new partners in cancer.
 
-While `AL358334.2` has been reported as differentially expressed in tongue squamous cell carcinoma (Song et al., 2019) and non-small-cell lung cancer lines (Maimaiti et al., 2023), its lack of prior characterization in prostate cancer makes it a strong candidate hub from our `TCGA-PRAD` differential co-expression analysis.
+AL358334.2 has been reported as differentially expressed in tongue squamous cell carcinoma (Song et al., 2019) and in non-small-cell lung cancer cell lines (Maimaiti et al., 2023). As it has not been studied in prostate cancer, it is an interesting candidate from our differential co-expression analysis.
 
 # Save Results
 
-Task 4 hub and overlap tables are exported to `results/`, and the differential graphs and hub sets are saved to `data/TCGA-PRAD_task4_diff_networks.rds`.
+The hub, overlap and edge-type tables are written to `results/`, and the differential networks and hub sets are saved to `data/` (`task4_diff_networks.rds`).
 
 ```{r save_task4_results}
 write.csv(signed_hub_table, results_path("task4_signed_hubs.csv"), row.names = FALSE)
@@ -579,6 +587,7 @@ saveRDS(task4_res, data_path("task4_diff_networks.rds"))
 
 # References
 
+- Fieller, E. C., Hartley, H. O., & Pearson, E. S. (1957). Tests for rank correlation coefficients. I. *Biometrika*, 44(3–4), 470–481. https://doi.org/10.1093/biomet/44.3-4.470
 - Gong, X., & Ning, B. (2020). Five lncRNAs Associated With Prostate Cancer Prognosis Identified by Coexpression Network Analysis. *Technology in Cancer Research & Treatment*, 19, 1533033820963578. https://doi.org/10.1177/1533033820963578
 - Maimaiti, A., Xu, J., & Shi, L. (2023). An RNA-seq transcriptome analysis for investigating the anti-lung cancer activity of medicinal *Cuscuta chinensis* Lam plant. *British Journal of Nutrition*, 130(5), 737–749. https://doi.org/10.1017/S0007114522003865
 - Song, Y., Pan, Y., & Liu, J. (2019). Functional analysis of lncRNAs based on competitive endogenous RNA in tongue squamous cell carcinoma. *PeerJ*, 7, e6991. https://doi.org/10.7717/peerj.6991

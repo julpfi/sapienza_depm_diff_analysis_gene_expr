@@ -71,7 +71,7 @@ z_threshold <- 3                      # hard threshold on Fisher |Z|
 # Single-series plots: data marks in `primary`, fitted/trend lines in `accent`
 color_palette <- c(
   primary = "royalblue4",
-  accent  = "darkorange3",
+  accent  = "indianred1",
   neutral = "grey"
 )
 

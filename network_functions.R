@@ -50,14 +50,14 @@ build_network <- function(mat, threshold, sign = c("abs", "positive", "negative"
 
 # Fisher Z-test matrix for the difference between two correlation matrices
 # (condition a vs. condition b), with zero diagonal
-fisher_z_diff <- function(cor_a, cor_b, n_a, n_b, clip = 0.999999) {
+fisher_z_diff <- function(cor_a, cor_b, n_a, n_b, clip = 0.999999, var_factor = 1) {
   # Clip correlations slightly inside (-1, 1) so Fisher's z stays finite
   r_a <- pmin(pmax(cor_a, -clip), clip)
   r_b <- pmin(pmax(cor_b, -clip), clip)
 
   z_a     <- 0.5 * log((1 + r_a) / (1 - r_a))
   z_b     <- 0.5 * log((1 + r_b) / (1 - r_b))
-  se_diff <- sqrt(1 / (n_a - 3) + 1 / (n_b - 3))
+  se_diff <- sqrt(var_factor / (n_a - 3) + var_factor / (n_b - 3))
 
   z_diff <- (z_a - z_b) / se_diff
   diag(z_diff) <- 0

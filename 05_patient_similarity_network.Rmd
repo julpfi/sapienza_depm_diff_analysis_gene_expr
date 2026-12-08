@@ -16,7 +16,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, parameters, and color palettes are loaded from `config.R`, shared PSN helpers (expression and Jaccard similarity, weighted graph construction, seeded Louvain) from `network_functions.R`, and the packages installed in `01_data_preparation.Rmd` are checked and attached.
+Project settings and parameters are loaded from `config.R` and the shared network and PSN functions from `network_functions.R`. The packages installed in `01_data_preparation.Rmd` are attached.
 
 ```{r config}
 source("config.R")
@@ -27,7 +27,7 @@ set.seed(random_seed)
 
 # Load Data
 
-We load the matched cohort (`paired_se.rds`), variance-stabilized expression matrix (`vst.rds`), clinical metadata (`clinical.rds`), somatic mutation table (`maf.rds`), DEG table (`degs.csv`), and the hub sets from the Task 3 and Task 4 network bundles, checking sample and gene alignment before network construction.
+We load the matched dataset, the VST expression matrix, the clinical data, the somatic mutations, the DEG table and the hub sets from Tasks 3 and 4, and check that samples and genes are aligned.
 
 ```{r load_task5_data}
 paired_se   <- readRDS(data_path("paired_se.rds"))
@@ -75,7 +75,7 @@ lengths(hub_sets)
 
 # Inspect Somatic Mutation Counts
 
-Before choosing a mutation similarity metric, we tabulate somatic mutation counts across the `52` paired patients and `552` DEGs to check sparsity and multi-hit frequency.
+Before choosing a similarity measure for the mutations, we count the somatic mutations of the 52 paired patients in the 552 DEGs. This shows how sparse the data are and how often a gene is mutated more than once in the same patient.
 
 ```{r inspect_maf_counts}
 maf_df <- as.data.frame(maf_data)
@@ -133,11 +133,11 @@ cat("\nTotal mutation calls per gene (across 52 paired patients)\n")
 print(summary(colSums(mut_count_mat)))
 ```
 
-Across all `28,704` (`patient x DEG`) entries (`52` paired patients by `552` DEGs), the mutation count matrix is almost entirely empty (`28,670` zeros, `33` ones, and `1` cell with count `2`, with at most `4` calls per patient and `3` per gene). Because `97.1%` of mutated entries equal `1` and multi-hit calls are rare (`2.9%`), a binary `0/1` indicator (`1` if mutated at least once, `0` otherwise) captures practically all somatic mutation signal among the DEGs.
+The mutation matrix (52 patients × 552 DEGs, 28,704 entries) is almost empty. It contains 28,670 zeros, 33 ones and a single entry of 2, with at most 4 mutations per patient and 3 per gene. As 97.1% of the mutated entries equal 1, a binary indicator (1 if the gene is mutated at least once, 0 otherwise) keeps practically all of the information.
 
 # Cancer DEG Expression PSN
 
-To build the transcriptomic Patient Similarity Network (PSN), each of the `552` DEGs is $z$-scored across the `52` paired tumor samples so high-abundance transcripts do not dominate pairwise similarity. Pairwise Pearson correlations are computed across patients' standardized DEG profiles, and negative correlations are clipped to `0` so edge weights represent non-negative similarity suitable for Louvain clustering and network fusion.
+In the Patient Similarity Network (PSN), the nodes are the 52 patients, and the edges are weighted by how similar their tumors are. Each of the 552 DEGs is first z-scored across the patients, so that highly expressed genes do not dominate the similarity. The similarity of two patients is the Pearson correlation of their standardized DEG profiles. Negative correlations are set to 0, so that all edge weights are non-negative, as required for Louvain clustering and network fusion.
 
 ```{r expr_psn}
 # Extract 552 DEGs x 52 paired cancer patients from VST expression
@@ -167,11 +167,11 @@ for (k in seq_len(nrow(top_pairs))) {
 }
 ```
 
-The `52 x 52` expression similarity matrix is sparse: `55.58%` of off-diagonal patient pairs have zero similarity (median and Q3 equal `0`, mean `0.0594`), while concordant patient pairs reach `0.7166` (e.g., `TCGA-EJ-7786 -- TCGA-EJ-7792`). Zeroing negative correlations removes anti-correlated pairs without imposing an arbitrary positive cutoff.
+The resulting 52 × 52 similarity matrix is sparse. 55.6% of the patient pairs have a similarity of 0 (median 0, mean 0.059), while the most similar pair reaches 0.72 (TCGA-EJ-7786 and TCGA-EJ-7792). Setting negative correlations to 0 removes dissimilar pairs without choosing an arbitrary positive cutoff.
 
 # Community Detection on the Expression PSN
 
-We partition the weighted expression PSN using Louvain modularity optimization to identify transcriptionally coherent patient subgroups.
+We apply Louvain community detection to the weighted PSN to find groups of patients with similar tumor expression. In the plot, the network on the left is colored by community. The matrix on the right shows the similarities with the patients ordered by community, so that each community forms a block along the diagonal.
 
 ```{r community_detection, fig.width=10, fig.height=4.5}
 psn_expr        <- build_psn(sim_expr)   # weighted graph + seeded Louvain
@@ -245,7 +245,7 @@ plot_psn_and_matrix(
 )
 ```
 
-Louvain clustering splits the `52` paired tumor samples into three communities (`C1: 15`, `C2: 19`, `C3: 18`; modularity `0.3935`), producing clear diagonal blocks in the reordered similarity matrix alongside weaker cross-community links.
+Louvain splits the 52 tumors into three communities of 15, 19 and 18 patients (modularity 0.39). The reordered matrix shows three clear blocks along the diagonal, while the similarities between communities are mostly weak.
 
 ```{r hub_boxplots, fig.width=11, fig.height=5.3}
 # Pool of Task 3/4 hubs, labeled with every hub set each gene belongs to
@@ -317,17 +317,17 @@ p_hub_boxplots
 save_plot(p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3)
 ```
 
-We test the `86` unique Task 3/4 hubs (top-5% degree in the cancer, normal, differential, positive, or negative networks) for expression differences across the three communities with one-way ANOVA. `64` differ at `FDR < 0.05`; because the communities were derived from the same DEG profiles, these p-values are descriptive rankings rather than independent tests.
+To see which genes distinguish the communities, we test the 84 unique hubs from Tasks 3 and 4 (cancer, normal, differential, positive and negative hubs) with a one-way ANOVA across the three communities. 63 of them differ at FDR < 0.05. As the communities were built from the same DEG profiles, these p-values are only used to rank the genes and not as independent tests. The boxplots show the ten hubs with the largest differences, with expression z-scored across patients.
 
-The top ten hubs split into two opposite programs:
+The top ten hubs fall into two opposite groups.
 
-- **`C2`** shows high expression of up-regulated differential hubs (`OTX1`, `TFF3`, `UNC5A`, `PDLIM5`), all of which lose their normal co-expression links in the differential network (`t4_neg`).
-- **`C3`** shows high expression of six Task 3 cancer-only hubs (`LINC00958`, `CERS3-AS1`, `CYP4B1`, `S100A14`, `GSTP1`, `C2orf88`), all down-regulated in tumor vs. normal tissue, so `C3` tumors retain more of a normal-like expression program. `GSTP1` is silenced by promoter hypermethylation in most prostate cancers, so its higher expression in `C3` may partly reflect benign-tissue admixture (lower tumor purity) rather than a distinct tumor biology.
-- **`C1`** lies below average on all ten genes and is the most homogeneous community (SD `0.81` vs. `0.96` in `C2` and `0.98` in `C3`).
+- **C2** has high expression of up-regulated differential hubs (OTX1, TFF3, UNC5A and PDLIM5), which all lose their normal co-expression partners in the differential network (negative subnetwork).
+- **C3** has high expression of six cancer-only hubs from Task 3 (LINC00958, CERS3-AS1, CYP4B1, S100A14, GSTP1 and C2orf88). All six are down-regulated in tumors compared with normal tissue, so the C3 tumors keep more of a normal-like expression pattern. GSTP1 is silenced by promoter hypermethylation in most prostate cancers. Its higher expression in C3 may therefore partly reflect benign tissue in these samples (lower tumor purity) rather than a different tumor biology.
+- **C1** is below average for all ten genes and is the most homogeneous community (standard deviation 0.81 vs. 0.96 in C2 and 0.98 in C3).
 
 # Somatic Mutation PSN & Similarity Network Fusion (SNF)
 
-We build a binary (`0/1`) somatic mutation matrix across the `52` paired patients and `552` DEGs and compute a threshold-free **Jaccard similarity** network (`sim_mut` $\in [0, 1]$, set to `0` when neither patient carries a mutated DEG). Both expression and mutation networks are converted into `SNFtool` affinity matrices (`K = 10`, `sigma = 0.5`), fused over `t = 20` iterations with `SNFtool::SNF()`, and clustered with Louvain to evaluate whether somatic mutations alter the transcriptomic grouping.
+For the second layer, we build a binary mutation matrix (52 patients × 552 DEGs) and compute the Jaccard similarity between patients. It is the number of genes mutated in both patients divided by the number of genes mutated in at least one of them, and it is 0 if neither patient has a mutation. Unlike Hamming or Euclidean distance, Jaccard ignores genes that are mutated in neither patient, which matters for such sparse data. Both similarity matrices are converted into affinity matrices with `SNFtool` (`K = 10`, `sigma = 0.5`) and combined with Similarity Network Fusion (SNF, `t = 20` iterations). We then apply Louvain to the fused network to check whether the mutations change the grouping.
 
 ```{r mut_psn_snf, fig.width=11, fig.height=4.8}
 # Binary (0/1) somatic mutation matrix: 52 paired patients x 552 DEGs
@@ -397,11 +397,11 @@ plot_psn_and_matrix(
 )
 ```
 
-Because only `6` of the `1,326` unique patient pairs share a mutated DEG (`Jaccard > 0`), the mutation PSN is nearly empty and adds little structural signal during fusion. SNF therefore preserves the expression partition (`F1: 16`, `F2: 19`, `F3: 17`; modularity `0.1422`), keeping `51` of `52` patients in their original expression community and shifting only `1` patient from `E3` to `F1`.
+Only 6 of the 1,326 patient pairs share at least one mutated DEG, so the mutation network is almost empty and adds very little information to the fusion. The fused network therefore gives nearly the same three communities as the expression network (16, 19 and 17 patients). 51 of the 52 patients stay in their community, and only one patient moves from E3 to F1. The lower modularity of the fused network (0.14 vs. 0.39) does not mean a weaker grouping, as SNF produces a dense matrix in which almost every pair of patients has some weight.
 
 # Survival Analysis
 
-We check clinical vital-status records across the `52` paired patients before attempting Kaplan–Meier survival comparison across PSN communities.
+We check the vital status of the 52 patients before comparing the survival of the PSN communities with Kaplan–Meier curves.
 
 ```{r survival_check}
 clin_paired <- clinical_df[clinical_df$submitter_id %in% paired_patients, , drop = FALSE]
@@ -409,11 +409,11 @@ cat("Paired patients matched in clinical table:", nrow(clin_paired), "\n")
 print(table(Vital_Status = clin_paired$vital_status, useNA = "ifany"))
 ```
 
-All `52` paired patients are recorded as `Alive` (`0` mortality events in follow-up), which is consistent with the high short- to mid-term survival of localized primary prostate adenocarcinoma in TCGA-PRAD; without observed events, Kaplan–Meier and log-rank survival tests cannot be estimated.
+All 52 patients are recorded as alive, so there are no deaths during follow-up. This is consistent with the high survival of localized prostate cancer, but without any events a Kaplan–Meier or log-rank analysis is not possible.
 
 # Cancer Hubs PSN
 
-To test whether patient stratification can be recovered from the `27` top-5% cancer co-expression hubs (`hub_fraction = 0.05` from Task 3) rather than all `552` DEGs, we rebuild the tumor expression PSN restricted to those `27` hubs and compare its Louvain communities against the all-DEG expression PSN.
+To check whether the 27 cancer hubs from Task 3 are enough to group the patients, we rebuild the tumor PSN using only these hubs instead of all 552 DEGs and compare its communities with the ones above.
 
 ```{r cancer_hub_psn, fig.width=10, fig.height=4.5}
 hub_ids_psn <- hub_sets$t3_cancer
@@ -446,11 +446,11 @@ plot_psn_and_matrix(
 )
 ```
 
-Restricting the network to the `27` cancer hubs still yields three Louvain communities (`H1: 19`, `H2: 21`, `H3: 12`; modularity `0.3449`), but mixes the all-DEG communities (`E1`: `9` in `H1`, `1` in `H2`, `5` in `H3`; `E2`: `3` in `H1`, `11` in `H2`, `5` in `H3`; `E3`: `7` in `H1`, `9` in `H2`, `2` in `H3`), showing that these `27` down-regulated stromal/module hubs capture only one slice of inter-patient variation compared with the full `552`-DEG signature.
+The hub-based PSN also forms three communities (19, 21 and 12 patients, modularity 0.34), but they mix the communities of the full PSN. For example, the 15 patients of E1 are split into groups of 9, 1 and 5 across the hub communities, and the 18 patients of E3 into 7, 9 and 2. The 27 cancer hubs, which are all down-regulated, therefore capture only part of the differences between patients that the full set of DEGs shows.
 
 # Normal Tissue DEG Expression PSN vs. Cancer DEG Expression PSN
 
-To test whether the tumor patient subgroups are cancer-specific or reflect baseline patient-level differences already present in benign prostate tissue, we build a PSN on the `52` matched normal samples (`condition == "normal"`) using the same `552` DEGs and compare its communities against the tumor PSN.
+Finally, we test whether the tumor communities are specific to cancer or already present in the normal tissue of the same patients. We build a PSN from the 52 matched normal samples with the same 552 DEGs and compare its communities with the tumor communities.
 
 ```{r normal_vs_cancer_psn, fig.width=10, fig.height=4.5}
 paired_normal_samples <- rownames(sample_metadata)[
@@ -498,4 +498,4 @@ plot_psn_and_matrix(
 )
 ```
 
-The `52 x 52` normal-tissue DEG PSN is also sparse (median and Q1 at `0`, mean `0.0941`, Q3 `0.1458`, max `0.8681`) and forms three Louvain communities (`N1: 26`, `N2: 17`, `N3: 9`; modularity `0.4976`). Cross-tabulating tumor (`C1`–`C3`) against matched normal (`N1`–`N3`) communities spreads each tumor cluster across the normal clusters (`C1`: `11` in `N1`, `4` in `N2`, `0` in `N3`; `C2`: `8` in `N1`, `7` in `N2`, `4` in `N3`; `C3`: `7` in `N1`, `6` in `N2`, `5` in `N3`), confirming that the tumor PSN subgroups emerge in malignant tissue rather than mirroring benign baseline groupings.
+The normal-tissue PSN is also sparse (median similarity 0, mean 0.094, maximum 0.87) and forms three communities of 26, 17 and 9 patients (modularity 0.50). Each tumor community is spread over several normal communities. For example, C1 has 11 patients in N1 and 4 in N2, and C3 has 7, 6 and 5 patients in N1, N2 and N3. The tumor communities therefore do not simply reflect differences between patients that already exist in their normal tissue, which suggests that they arise in the tumor.

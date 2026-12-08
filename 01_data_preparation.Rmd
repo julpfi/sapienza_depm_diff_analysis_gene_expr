@@ -18,7 +18,7 @@ knitr::opts_chunk$set(
 
 # Setup
 
-Shared project settings, paths, parameters, color palettes, and the `ggplot2` theme live in `config.R`. All CRAN and Bioconductor packages used across the project are installed here if missing; notebooks `02`–`05` simply check and attach them.
+Project settings such as paths, parameters, color palettes and the `ggplot2` theme are defined in `config.R`. This notebook also installs all CRAN and Bioconductor packages used in the project if they are missing, so that notebooks 02 to 05 only need to load them.
 
 ```{r config}
 source("config.R")
@@ -57,7 +57,7 @@ for (directory in c(data_dir, target_download_dir, results_dir, image_dir)) {
 
 # Get GDC Data
 
-We download STAR raw unstranded gene counts (`Gene Expression Quantification`) for `TCGA-PRAD` separately for `Primary Tumor` and `Solid Tissue Normal` samples via `TCGAbiolinks`, along with patient clinical records and masked somatic mutations (`MAF`). Each object is cached in `data/` so re-running the notebook reloads directly from disk without hitting the GDC API.
+We download the raw gene counts (STAR, unstranded) of `TCGA-PRAD` from the GDC portal with `TCGAbiolinks`, separately for primary tumor and solid tissue normal samples. We also download the clinical data of the patients and their masked somatic mutations (MAF). Every object is cached in `data/`, so a re-run loads it from disk instead of querying the GDC API again.
 
 ```{r load_or_download_function}
 download_or_load_tcga_expression <- function(project, sample_type, file_label,
@@ -228,11 +228,11 @@ if (file.exists(maf_cache_path)) {
 
 # Gene Expression Data Cleaning and Preparation
 
-We perform a thorough, end-to-end cleaning and metadata curation step up front so the prepared datasets are complete, well-annotated, and easy to reuse across downstream analyses—even when only a subset of variables (such as `patient` and `condition` in the paired `DESeq2` model) is explicitly included in later modeling steps.
+Before the analysis, we clean the count data and collect all sample information in one place. Later steps only use a few of these variables, for example `patient` and `condition` in the paired DESeq2 model. Keeping a complete and well-annotated dataset still makes the following notebooks simpler and easier to check.
 
 ## Gene Annotation
 
-Rows in the count matrices are indexed by versioned Ensembl IDs (e.g. `ENSG00000141510.18`). We keep `gene_id`, `gene_name` (HGNC symbol), and `gene_type` from `rowData` as a gene lookup table.
+The rows of the count matrices are versioned Ensembl IDs (e.g. `ENSG00000141510.18`). We keep the Ensembl ID, the gene symbol and the gene type from `rowData` as a lookup table.
 
 ```{r gene_annotation}
 gene_annotation <- as.data.frame(SummarizedExperiment::rowData(cancerTissue_data))
@@ -247,7 +247,7 @@ table(gene_annotation$gene_type) %>% sort(decreasing = TRUE) %>% head(10)
 
 ## Common Genes
 
-Both tumor and normal count matrices are restricted to the shared set of Ensembl gene IDs in the same row order.
+We restrict the tumor and the normal count matrix to the genes present in both, in the same row order.
 
 ```{r identify_common_genes}
 common_gene_ids <- intersect(
@@ -265,15 +265,15 @@ normal_expression_common_genes <- normalTissue_geneExpression_data[
 
 ## Deduplication
 
-Each TCGA barcode encodes biospecimen metadata (e.g. `TCGA-HC-7740-01A-11R-2118-07`):
+Each TCGA barcode encodes information about the sample, for example `TCGA-HC-7740-01A-11R-2118-07`.
 
-- **Positions 1–12 (`TCGA-HC-7740`):** patient ID (`TCGA` project, `HC` tissue source site, `7740` participant)
-- **Positions 14–16 (`01A`):** sample type (`01` primary tumor, `11` solid tissue normal) and vial (`A`, `B`, ...)
-- **Positions 18–20 (`11R`):** portion and analyte (`R` = RNA)
-- **Positions 22–25 (`2118`):** sequencing plate (batch)
-- **Positions 27–28 (`07`):** sequencing center
+- Positions 1–12 (`TCGA-HC-7740`) identify the patient, with the project (`TCGA`), the tissue source site (`HC`) and the participant (`7740`).
+- Positions 14–16 (`01A`) give the sample type (`01` primary tumor, `11` solid tissue normal) and the vial (`A`, `B`, ...).
+- Positions 18–20 (`11R`) give the portion and the analyte (`R` for RNA).
+- Positions 22–25 (`2118`) give the sequencing plate, which can act as a batch.
+- Positions 27–28 (`07`) give the sequencing center.
 
-Multiple aliquots from the same patient and tissue are replicates rather than independent observations, so we keep one sample per patient and condition—selecting the earliest vial (`01A` before `01B`) and breaking ties by highest library size.
+Several aliquots from the same patient and tissue are replicates and not independent observations. We therefore keep one sample per patient and condition. We choose the earliest vial (`01A` before `01B`) and, if there is still a tie, the sample with the largest library size.
 
 ```{r deduplicate_patients}
 deduplicate_tcga_expression_matrix <- function(expression_matrix, tissue_label,
@@ -338,7 +338,7 @@ normal_deduplicated_tcga_expression <- deduplicate_tcga_expression_matrix(
 
 ## Matched (Paired) Patients
 
-We restrict the primary comparison cohort to patients with both a primary tumor and a matched normal sample so each patient serves as their own control. Normal tissue availability is the limiting factor: all 52 deduplicated normal-tissue donors also have a tumor sample, giving 52 matched pairs (104 samples).
+For the main comparison we only keep patients with both a primary tumor and a matched normal sample, so that each patient serves as their own control. The normal samples are the limiting factor. All 52 patients with a normal sample also have a tumor sample, which gives 52 matched pairs (104 samples).
 
 ```{r match_filter_pairs}
 cancer_sample_metadata <- cancer_deduplicated_tcga_expression$clean_sample_metadata
@@ -370,9 +370,9 @@ normalTissue_geneExpression_cleanMatrix <-
 
 ## Patient Metadata Reference
 
-Per-sample technical metadata parsed from TCGA barcodes (`condition`, `plate`, `sample_vial`, `portion`, `library_size`) are joined with per-patient GDC clinical fields (`age_at_index`, `sex_at_birth`) on `patient` (`submitter_id`).
+For each sample, the technical information from the barcode (condition, plate, vial, portion and library size) is joined with the clinical data of the patient (age and sex) using the patient ID.
 
-Candidate confounders (`age_at_index`, `sex_at_birth`, `plate`, `patient`) account for biological and batch variation outside condition. Constant variables—such as `sex_at_birth` in the all-male `TCGA-PRAD` cohort—are dropped automatically, and any patient missing required metadata in either sample is removed as a pair.
+Age, sex, plate and patient are candidate confounders, as they can explain biological or technical variation that is unrelated to the condition. Variables that are constant in the cohort are dropped automatically, which is the case for sex in the all-male TCGA-PRAD cohort. If a patient is missing required information in one of the two samples, the whole pair is removed.
 
 ```{r create_metadata_reference}
 build_sample_metadata <- function(technical_metadata, clinical_metadata) {
@@ -434,7 +434,7 @@ cat(
 
 ## Format Variables
 
-Categorical variables are converted to factors with `normal` as the reference level for `condition`, and `age_at_index` is centered and scaled (`scaled_age`).
+Categorical variables are converted to factors, with `normal` as the reference level of `condition`. Age is centered and scaled (`scaled_age`).
 
 ```{r format_variables}
 format_sample_metadata <- function(sample_metadata) {
@@ -456,7 +456,7 @@ summary(paired_patient_metadata$age_at_index)
 
 ## Align Count Matrix and Metadata
 
-Count matrix columns are ordered to match `paired_patient_metadata` rows before building the `SummarizedExperiment` objects.
+The columns of the count matrix are ordered to match the rows of the metadata before the `SummarizedExperiment` objects are built.
 
 ```{r align_counts_metadata}
 combined_expression_matrix <- cbind(
@@ -476,7 +476,7 @@ table(paired_patient_metadata$condition)
 
 ## Full Tumor Cohort Metadata
 
-We also build aligned counts and metadata for all deduplicated primary tumor samples (paired or unpaired) for reference.
+For reference, we also prepare counts and metadata for all deduplicated primary tumor samples, including patients without a normal sample.
 
 ```{r tumor_metadata}
 tumor_patient_metadata <- build_sample_metadata(
@@ -497,12 +497,12 @@ print_missing_value_summary(tumor_patient_metadata)
 
 # Save Data
 
-Counts, sample metadata, and gene annotations are saved to `data/` as `SummarizedExperiment` (`.rds`) files alongside the cached clinical and somatic mutation tables:
+The counts, sample metadata and gene annotations are saved to `data/` as `SummarizedExperiment` objects, next to the cached clinical and mutation tables.
 
-- `paired_se.rds`: 52 matched tumor–normal pairs (104 samples)
-- `tumor_se.rds`: all deduplicated primary tumor samples
-- `clinical.rds`: patient-level GDC clinical table
-- `maf.rds`: masked somatic mutation calls (cached above)
+- `paired_se.rds` with the 52 matched tumor–normal pairs (104 samples)
+- `tumor_se.rds` with all deduplicated primary tumor samples
+- `clinical.rds` with the clinical table of all patients
+- `maf.rds` with the masked somatic mutations
 
 ```{r save_prepared_data}
 paired_se <- SummarizedExperiment::SummarizedExperiment(
@@ -529,5 +529,3 @@ if (export_csv) {
   write.csv(tumor_counts_matrix, gzfile(data_path("tumor_counts.csv.gz")))
 }
 ```
-
-
