@@ -142,7 +142,7 @@ p_diff_degree <- ggplot(dd_diff, aes(x = k, y = p)) +
   labs(
     x     = "Degree k (log scale)",
     y     = "P(k) (log scale)",
-    title = paste0("Differential network degree distribution (|Z| >= ", z_threshold, ")")
+    title = paste0("Differential network degree distribution")
   )
 
 p_diff_degree
