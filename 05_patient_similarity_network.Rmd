@@ -201,10 +201,11 @@ plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
   mat_ord  <- mat[ord, ord, drop = FALSE]
   mat_plot <- t(mat_ord[nrow(mat_ord):1, , drop = FALSE])
 
-  draw_panels <- function() {
+  # show_title = FALSE drops the panel titles (version for the report)
+  draw_panels <- function(show_title = TRUE) {
     old_par <- par(no.readonly = TRUE)
     on.exit(par(old_par), add = TRUE)
-    par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+    par(mfrow = c(1, 2), mar = c(4, 4, if (show_title) 3 else 1, 1))
 
     plot(
       g,
@@ -216,7 +217,7 @@ plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
       vertex.label.color = "black",
       edge.width         = edge_w,
       edge.color         = grDevices::adjustcolor("grey45", alpha.f = 0.45),
-      main               = net_title
+      main               = if (show_title) net_title else NULL
     )
 
     image(
@@ -226,7 +227,7 @@ plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
       col  = heatmap_colors,
       xlab = axis_label,
       ylab = axis_label,
-      main = mat_title
+      main = if (show_title) mat_title else NULL
     )
   }
 

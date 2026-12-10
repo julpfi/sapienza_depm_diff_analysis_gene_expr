@@ -48,7 +48,7 @@ ggplot2::theme_set(theme_project())
 
 ```{r folders}
 # Create output and cache directories defined in config.R if missing
-for (directory in c(data_dir, target_download_dir, results_dir, image_dir)) {
+for (directory in c(data_dir, target_download_dir, results_dir, image_dir, image_no_title_dir)) {
   if (!dir.exists(directory)) {
     dir.create(directory, recursive = TRUE)
   }

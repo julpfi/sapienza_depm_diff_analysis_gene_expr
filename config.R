@@ -35,12 +35,15 @@ root_dir            <- getwd()
 data_dir            <- file.path(root_dir, "data")               # local caches (git-ignored)
 target_download_dir <- file.path(data_dir, "GDCdata")            # raw GDC downloads
 results_dir         <- file.path(root_dir, "results")            # summary CSV tables
-image_dir           <- file.path(root_dir, "images")             # vector PDF figures
+image_dir           <- file.path(root_dir, "images")             # vector PDF figures (with title)
+image_no_title_dir  <- file.path(image_dir, "no_title")          # same figures without title (report)
 
 # Path builders prefixed with project_specifier (e.g. data/TCGA-PRAD_vst.rds)
 data_path    <- function(name) file.path(data_dir, paste0(project_specifier, "_", name))
 results_path <- function(name) file.path(results_dir, paste0(project_specifier, "_", name))
-image_path   <- function(name) file.path(image_dir, paste0(project_specifier, "_", name))
+image_path   <- function(name, title = TRUE) {
+  file.path(if (title) image_dir else image_no_title_dir, paste0(project_specifier, "_", name))
+}
 
 
 # ---- Caches ------------------------------------------------------------------
@@ -122,15 +125,43 @@ if (requireNamespace("ggplot2", quietly = TRUE)) {
   ggplot2::theme_set(theme_project())
 }
 
-# Save a ggplot object as vector PDF in images/
+# Figure versions to export. Each figure is saved with title in images/ and
+# without title and subtitle in images/no_title/ under the same file name
+# (for the report, where the caption replaces the title). Drop an entry to
+# save only one version.
+figure_versions <- c("title", "no_title")
+
+# Save a ggplot object as vector PDF in images/ and/or images/no_title/
 save_plot <- function(plot, name, width = 7, height = 5) {
-  ggplot2::ggsave(image_path(paste0(name, ".pdf")), plot, width = width, height = height)
+  file <- paste0(name, ".pdf")
+
+  if ("title" %in% figure_versions) {
+    ggplot2::ggsave(image_path(file), plot, width = width, height = height)
+  }
+  if ("no_title" %in% figure_versions) {
+    # On a patchwork, `+ labs()` would only change the last panel, so the
+    # panel titles of combined plots are kept as they are
+    plot_no_title <- if (inherits(plot, "patchwork")) {
+      plot
+    } else {
+      plot + ggplot2::labs(title = NULL, subtitle = NULL)
+    }
+    dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)
+    ggplot2::ggsave(image_path(file, title = FALSE), plot_no_title, width = width, height = height)
+  }
 }
 
-# Save a base R / igraph plot expression (wrapped in a zero-arg function) as PDF in images/
+# Save a base R / igraph plot as PDF in images/ and/or images/no_title/.
+# plot_fn takes one argument, show_title (TRUE/FALSE), and draws the plot.
 save_base_plot <- function(plot_fn, name, width = 10, height = 4.5) {
-  grDevices::pdf(image_path(paste0(name, ".pdf")), width = width, height = height)
-  on.exit(grDevices::dev.off(), add = TRUE)
-  plot_fn()
+  file <- paste0(name, ".pdf")
+
+  for (version in intersect(c("title", "no_title"), figure_versions)) {
+    with_title <- version == "title"
+    if (!with_title) dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)
+
+    grDevices::pdf(image_path(file, title = with_title), width = width, height = height)
+    tryCatch(plot_fn(show_title = with_title), finally = grDevices::dev.off())
+  }
 }
 
