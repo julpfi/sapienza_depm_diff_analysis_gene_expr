@@ -23,3 +23,6 @@ MANIFEST.txt
 # OS files
 .DS_Store
 Thumbs.db
+papers/
+DEPM group project description.pdf
+*.Rproj
