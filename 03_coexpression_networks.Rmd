@@ -219,6 +219,66 @@ save_plot(p_edges, "task3_edge_retention", width = 9, height = 4.5)
 
 The next plot shows every DEG pair by its Pearson ($x$) and Spearman ($y$) correlation, and the dotted lines mark the threshold of 0.5. Blue pairs are edges with both measures, orange pairs only with Pearson and green pairs only with Spearman. In cancer, most edges are shared, with a moderate number of Pearson-only edges at positive correlations. In normal tissue, Pearson keeps many additional edges at both positive and negative correlations. Spearman-only edges are rare in both conditions. The circled points are the two pairs from the previous plots.
 
+```{r edges_by_threshold, fig.width=8, fig.height=4}
+# Number of edges per threshold for both measures (all DEG pairs, steps of 0.05)
+tau_grid <- round(seq(0.30, 0.90, by = 0.05), 2)
+
+edges_by_threshold <- expand.grid(
+  threshold        = tau_grid,
+  method           = c("pearson", "spearman"),
+  condition        = c("cancer", "normal"),
+  stringsAsFactors = FALSE
+)
+edges_by_threshold$edges <- mapply(
+  function(tau, method, condition) {
+    sum(abs(method_pairs[[method]][method_pairs$condition == condition]) >= tau)
+  },
+  edges_by_threshold$threshold, edges_by_threshold$method, edges_by_threshold$condition
+)
+edges_by_threshold$method <- tools::toTitleCase(edges_by_threshold$method)
+
+method_colors <- c(
+  Pearson  = edge_colors[["Pearson only"]],
+  Spearman = edge_colors[["Spearman only"]]
+)
+
+# Thresholds without any edge cannot be shown on the log scale
+p_edges_threshold <- ggplot(
+  dplyr::filter(edges_by_threshold, edges > 0),
+  aes(x = threshold, y = edges, colour = method)
+) +
+  geom_vline(xintercept = cor_threshold, linetype = "dashed", colour = "grey40") +
+  geom_line() +
+  geom_point(size = 1.5) +
+  scale_y_log10(labels = scales::label_comma()) +
+  scale_colour_manual(values = method_colors) +
+  facet_wrap(~ condition) +
+  labs(
+    x      = "Threshold on |correlation|",
+    y      = "Number of edges (log scale)",
+    colour = NULL,
+    title  = "Edges by threshold for Pearson and Spearman"
+  )
+
+p_edges_threshold
+save_plot(p_edges_threshold, "task3_edges_by_threshold", width = 8, height = 4)
+
+# Ratio of Pearson to Spearman edges per threshold
+edge_ratio_by_threshold <- edges_by_threshold %>%
+  dplyr::group_by(condition, threshold) %>%
+  dplyr::summarise(
+    pearson  = edges[method == "Pearson"],
+    spearman = edges[method == "Spearman"],
+    ratio    = round(pearson / spearman, 2),
+    .groups  = "drop"
+  )
+edge_ratio_by_threshold
+```
+
+To check whether the difference between the two measures depends on the chosen threshold, we count the edges of both measures for thresholds between 0.3 and 0.9 in steps of 0.05. The y-axis is logarithmic, so equal vertical distances mean equal ratios of edge counts, and the dashed line marks the threshold of 0.5 used in this project.
+
+In cancer, both measures give almost the same number of edges up to a threshold of about 0.45. Above it, Pearson keeps more edges, and at 0.9 it has several times as many as Spearman. In normal tissue, Pearson gives more edges at every threshold, and the gap also widens toward high thresholds. The difference between the measures is therefore not specific to our threshold of 0.5. It grows with the strength of the correlation, which is consistent with a few extreme samples driving many of the strongest Pearson correlations.
+
 ```{r extreme_values_deg_coexpression_measure}
 # Fraction of DEGs with at least one sample > 4 SD from the gene mean
 extreme_share <- function(expr, z_cutoff) {
@@ -892,6 +952,7 @@ network_overview_table <- rbind(
 
 write.csv(network_overview_table, results_path("task3_network_overview.csv"))
 write.csv(threshold_check, results_path("task3_threshold_check.csv"), row.names = FALSE)
+write.csv(edge_ratio_by_threshold, results_path("task3_edges_by_threshold.csv"), row.names = FALSE)
 write.csv(hub_table, results_path("task3_hubs.csv"), row.names = FALSE)
 write.csv(degree_comparison, results_path("task3_degrees.csv"), row.names = FALSE)
 write.csv(cent_all, results_path("task3_centrality.csv"), row.names = FALSE)
