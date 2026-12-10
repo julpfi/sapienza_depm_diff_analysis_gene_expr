@@ -79,7 +79,7 @@ color_palette <- c(
 )
 
 condition_colors <- c(
-  cancer = "darkorange3",
+  cancer = "indianred",
   normal = "steelblue"
 )
 

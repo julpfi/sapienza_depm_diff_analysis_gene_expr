@@ -72,7 +72,7 @@ if (!force_deseq && file.exists(dds_cache)) {
   saveRDS(dds, dds_cache)
 }
 
-res_df <- as.data.frame(results(dds, contrast = c("condition", "cancer", "normal")))
+  res_df <- as.data.frame(results(dds, contrast = c("condition", "cancer", "normal")))
 
 summary(sizeFactors(dds))
 head(res_df[, c("log2FoldChange", "pvalue", "padj")])
@@ -242,7 +242,7 @@ vst_sd_df <- data.frame(
 )
 
 p_vst_sd <- ggplot(vst_sd_df, aes(x = rank_mean, y = sd)) +
-  geom_point(color = "lightsteelblue3", alpha = 0.2, size = 0.6) +
+  geom_point(color = "lightsteelblue3", alpha = 0.3, size = 0.5) +
   geom_smooth(
     method    = "loess",
     se        = FALSE,
