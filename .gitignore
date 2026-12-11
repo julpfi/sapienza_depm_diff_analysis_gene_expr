@@ -15,6 +15,7 @@ MANIFEST.txt
 .Rproj.user/
 *.Rproj.user
 .Ruserdata
+*.Rproj
 
 # knitr / R Markdown caches
 *_cache/
