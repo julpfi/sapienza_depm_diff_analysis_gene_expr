@@ -362,6 +362,69 @@ threshold_check
 
 At $\tau = 0.7$, the cancer network falls apart. 60% of the genes are isolated, and the LCC contains only 18% of the DEGs. At $\tau = 0.4$, the networks become too dense, with a density of up to 20% in normal tissue. We choose $\tau = 0.5$, the highest threshold at which the LCC still contains at least 90% of the nodes in both conditions (90% in cancer and 95% in normal tissue), with moderate densities of 3.7% and 9.5%.
 
+```{r threshold_selection_plot, fig.width=7, fig.height=4.5}
+# TRUE  -> two panels (density | LCC fraction) with separate y-axes
+# FALSE -> one panel, color = condition and line type = metric (report version)
+split_threshold_plot <- FALSE
+
+lcc_min  <- 0.9                                  # selection rule: LCC >= 90% in both conditions
+tau_grid <- round(seq(0.30, 0.90, by = 0.05), 2) # same grid as the edge count plot
+
+threshold_curve <- dplyr::bind_rows(lapply(tau_grid, function(tau) {
+  dplyr::bind_rows(lapply(c("cancer", "normal"), function(condition) {
+    cor_mat <- if (condition == "cancer") cor_cancer else cor_normal
+    s       <- network_summary(build_network(cor_mat, tau))
+    data.frame(
+      condition = condition,
+      threshold = tau,
+      metric    = c("Density", "LCC fraction"),
+      value     = c(s$density, s$lcc_fraction)
+    )
+  }))
+}))
+
+p_threshold <- ggplot(threshold_curve, aes(x = threshold, y = value, colour = condition)) +
+  geom_vline(xintercept = cor_threshold, colour = "grey55", linewidth = 0.5) +
+  # 90% LCC line (drawn only in the LCC panel when split)
+  geom_hline(
+    data = data.frame(metric = "LCC fraction", value = lcc_min),
+    aes(yintercept = value), linetype = "dotted", colour = "grey40"
+  ) +
+  geom_line(aes(linetype = metric), linewidth = 0.8) +
+  geom_point(size = 1.3) +
+  scale_colour_manual(values = condition_colors) +
+  scale_linetype_manual(values = c("Density" = "solid", "LCC fraction" = "dashed")) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(
+    x        = "Threshold on |rho|",
+    y        = "Density / LCC fraction",
+    colour   = NULL,
+    linetype = NULL,
+    title    = "Network density and largest connected component by threshold"
+  )
+
+if (split_threshold_plot) {
+  p_threshold <- p_threshold +
+    facet_wrap(~ metric, scales = "free_y") +
+    guides(linetype = "none") +
+    labs(y = NULL)
+} else {
+  p_threshold <- p_threshold +
+    annotate(
+      "text", x = max(tau_grid), y = lcc_min, label = "90% LCC",
+      hjust = 1, vjust = -0.6, size = 3, colour = "grey40"
+    )
+}
+
+p_threshold
+save_plot(
+  p_threshold, "task3_threshold_selection",
+  width = if (split_threshold_plot) 9 else 7, height = 4.5
+)
+```
+
+The plot shows the density (solid lines) and the share of genes in the LCC (dashed lines) for thresholds between 0.3 and 0.9. The vertical line marks the selected threshold of 0.5, and the dotted line marks the 90% LCC criterion. With a rising threshold, both networks become sparser, but the cancer network loses its connectivity much earlier than the normal network. At 0.5, the LCC still contains 90% of the genes in cancer and 95% in normal tissue, while the densities stay at 3.7% and 9.5%. Above this threshold, the cancer LCC drops quickly and reaches only 18% at 0.7.
+
 ```{r parameters}
 cat(
   "Co-expression measure:", cor_method,
@@ -952,6 +1015,7 @@ network_overview_table <- rbind(
 
 write.csv(network_overview_table, results_path("task3_network_overview.csv"))
 write.csv(threshold_check, results_path("task3_threshold_check.csv"), row.names = FALSE)
+write.csv(threshold_curve, results_path("task3_threshold_curve.csv"), row.names = FALSE)
 write.csv(edge_ratio_by_threshold, results_path("task3_edges_by_threshold.csv"), row.names = FALSE)
 write.csv(hub_table, results_path("task3_hubs.csv"), row.names = FALSE)
 write.csv(degree_comparison, results_path("task3_degrees.csv"), row.names = FALSE)

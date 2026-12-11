@@ -1,0 +1,53 @@
+"condition","threshold","metric","value"
+"cancer",0.3,"Density",0.1857
+"cancer",0.3,"LCC fraction",1
+"normal",0.3,"Density",0.3578
+"normal",0.3,"LCC fraction",1
+"cancer",0.35,"Density",0.1267
+"cancer",0.35,"LCC fraction",1
+"normal",0.35,"Density",0.2726
+"normal",0.35,"LCC fraction",0.9982
+"cancer",0.4,"Density",0.0851
+"cancer",0.4,"LCC fraction",0.9928
+"normal",0.4,"Density",0.2007
+"normal",0.4,"LCC fraction",0.9964
+"cancer",0.45,"Density",0.0562
+"cancer",0.45,"LCC fraction",0.9656
+"normal",0.45,"Density",0.1403
+"normal",0.45,"LCC fraction",0.9928
+"cancer",0.5,"Density",0.0369
+"cancer",0.5,"LCC fraction",0.8967
+"normal",0.5,"Density",0.0948
+"normal",0.5,"LCC fraction",0.9529
+"cancer",0.55,"Density",0.0239
+"cancer",0.55,"LCC fraction",0.7572
+"normal",0.55,"Density",0.0606
+"normal",0.55,"LCC fraction",0.8913
+"cancer",0.6,"Density",0.0147
+"cancer",0.6,"LCC fraction",0.3822
+"normal",0.6,"Density",0.0359
+"normal",0.6,"LCC fraction",0.7917
+"cancer",0.65,"Density",0.0087
+"cancer",0.65,"LCC fraction",0.2572
+"normal",0.65,"Density",0.0204
+"normal",0.65,"LCC fraction",0.7029
+"cancer",0.7,"Density",0.0049
+"cancer",0.7,"LCC fraction",0.183
+"normal",0.7,"Density",0.0109
+"normal",0.7,"LCC fraction",0.5634
+"cancer",0.75,"Density",0.0025
+"cancer",0.75,"LCC fraction",0.1322
+"normal",0.75,"Density",0.0048
+"normal",0.75,"LCC fraction",0.4203
+"cancer",0.8,"Density",0.0012
+"cancer",0.8,"LCC fraction",0.0634
+"normal",0.8,"Density",0.0017
+"normal",0.8,"LCC fraction",0.2337
+"cancer",0.85,"Density",4e-04
+"cancer",0.85,"LCC fraction",0.0326
+"normal",0.85,"Density",5e-04
+"normal",0.85,"LCC fraction",0.0145
+"cancer",0.9,"Density",1e-04
+"cancer",0.9,"LCC fraction",0.0091
+"normal",0.9,"Density",1e-04
+"normal",0.9,"LCC fraction",0.0091
