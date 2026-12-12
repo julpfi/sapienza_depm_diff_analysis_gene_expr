@@ -151,6 +151,56 @@ save_plot(p_diff_degree, "task4_diff_degree_distribution", width = 5, height = 4
 
 The log–log plot shows the same picture. The distribution is fairly flat for low to moderate degrees ($k < 20$) and then drops toward the few genes with the highest degree.
 
+### Combined Degree Distribution (Report Figure)
+
+For the report, we show the degree distributions of the cancer, normal and differential networks side by side. All three panels share the same axes, so the networks can be compared directly. The points are computed with the same function as in the single plots, and each panel has its own linear fit on the log–log scale.
+
+```{r combined_degree_distribution_plot, fig.width=9, fig.height=3.2}
+if (!exists("g_cancer") || !exists("g_normal")) {
+  task3_res <- readRDS(data_path("task3_networks.rds"))
+  g_cancer  <- task3_res$g_cancer
+  g_normal  <- task3_res$g_normal
+}
+
+network_labels <- c("(a) Cancer", "(b) Normal", "(c) Differential")
+
+degree_dist_all <- dplyr::bind_rows(
+  degree_distribution(g_cancer, "cancer"),
+  degree_distribution(g_normal, "normal"),
+  degree_distribution(g_diff,   "differential")
+) |>
+  dplyr::mutate(network = factor(condition, levels = names(network_colors), labels = network_labels))
+
+p_degree_all <- ggplot(degree_dist_all, aes(x = k, y = p)) +
+  geom_point(aes(colour = condition), alpha = 0.7) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = "black", linewidth = 0.6) +
+  scale_colour_manual(values = network_colors, guide = "none") +
+  scale_x_log10() +
+  scale_y_log10() +
+  facet_wrap(~ network, nrow = 1) +
+  labs(
+    x = "Degree k (log scale)",
+    y = "P(k) (log scale)"
+  )
+
+p_degree_all
+save_plot(
+  p_degree_all, "task34_degree_distribution",
+  width = 9, height = 3.2, span = "full", report_height = 2.3
+)
+
+# Check that each panel's fit matches check_scale_free()
+degree_dist_all |>
+  dplyr::group_by(network) |>
+  dplyr::group_modify(~ {
+    fit <- lm(log10(p) ~ log10(k), data = .x)
+    data.frame(gamma_loglog = round(-unname(coef(fit)[2]), 2), r2_loglog = round(summary(fit)$r.squared, 4))
+  }) |>
+  dplyr::ungroup() |>
+  dplyr::mutate(check_scale_free = lapply(list(g_cancer, g_normal, g_diff), check_scale_free) |>
+    sapply(function(x) paste0("gamma = ", x$gamma_loglog, ", R2 = ", x$r2_loglog)))
+```
+
 ## Comparison with a Random Network
 
 As in Task 3, we compare the differential network with 10 random networks with the same number of nodes and edges. This shows whether the most connected genes stand out from what chance would produce, which justifies the hub analysis even without a power law.
@@ -550,7 +600,8 @@ p_3panel_sub <- (p_sub_norm | p_sub_canc | p_sub_diff) +
   theme(legend.position = "bottom")
 
 p_3panel_sub
-save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2)
+save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2,
+          span = "full", report_height = 3.2)
 ```
 
 In normal tissue, the neighborhood of AL358334.2 ($k = 169$ in the differential network) forms a densely connected module. In cancer, almost all of these edges disappear. In the differential network, the edges split into two colors, but both reflect the same loss. In normal tissue, AL358334.2 is strongly positively correlated with other down-regulated genes (e.g. CLU $\rho = 0.74$, SERPINA5 $0.74$, SNCG $0.66$) and strongly negatively correlated with up-regulated genes (e.g. DRAIC $\rho = -0.86$, BEND4 $-0.79$, SIM2 $-0.68$). In cancer, both groups of correlations move toward zero or weakly reverse (CLU $-0.48$, DRAIC $-0.08$, BEND4 $0.28$), which gives $Z \le -3$ for the first group and $Z \ge 3$ for the second. AL358334.2 therefore leaves a coordinated program of normal tissue rather than gaining new partners in cancer.

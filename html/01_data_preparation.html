@@ -11,7 +11,7 @@
 
 <meta name="author" content="Julius Pfingsten, Simone Massinelli" />
 
-<meta name="date" content="2026-12-08" />
+<meta name="date" content="2026-12-12" />
 
 <title>01 - GDC Data - Download, Clean, Add Metadata, and Save</title>
 
@@ -353,7 +353,7 @@ display: none;
 <h1 class="title toc-ignore">01 - GDC Data - Download, Clean, Add
 Metadata, and Save</h1>
 <h4 class="author">Julius Pfingsten, Simone Massinelli</h4>
-<h4 class="date">2026-12-08</h4>
+<h4 class="date">2026-12-12</h4>
 
 </div>
 
@@ -386,7 +386,7 @@ set.seed(random_seed)</code></pre>
 load_or_install_packages(required_packages)
 ggplot2::theme_set(theme_project())</code></pre>
 <pre class="r"><code># Create output and cache directories defined in config.R if missing
-for (directory in c(data_dir, target_download_dir, results_dir, image_dir)) {
+for (directory in c(data_dir, target_download_dir, results_dir, image_dir, image_no_title_dir)) {
   if (!dir.exists(directory)) {
     dir.create(directory, recursive = TRUE)
   }

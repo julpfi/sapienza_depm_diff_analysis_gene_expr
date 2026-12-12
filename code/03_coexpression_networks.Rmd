@@ -214,7 +214,7 @@ p_edges <- ggplot(plot_pairs, aes(x = pearson, y = spearman, colour = edge)) +
   )
 
 p_edges
-save_plot(p_edges, "task3_edge_retention", width = 9, height = 4.5)
+save_plot(p_edges, "task3_edge_retention", width = 9, height = 4.5, span = "full")
 ```
 
 The next plot shows every DEG pair by its Pearson ($x$) and Spearman ($y$) correlation, and the dotted lines mark the threshold of 0.5. Blue pairs are edges with both measures, orange pairs only with Pearson and green pairs only with Spearman. In cancer, most edges are shared, with a moderate number of Pearson-only edges at positive correlations. In normal tissue, Pearson keeps many additional edges at both positive and negative correlations. Spearman-only edges are rare in both conditions. The circled points are the two pairs from the previous plots.
@@ -261,7 +261,7 @@ p_edges_threshold <- ggplot(
   )
 
 p_edges_threshold
-save_plot(p_edges_threshold, "task3_edges_by_threshold", width = 8, height = 4)
+save_plot(p_edges_threshold, "task3_edges_by_threshold", width = 8, height = 4, report_height = 2.4)
 
 # Ratio of Pearson to Spearman edges per threshold
 edge_ratio_by_threshold <- edges_by_threshold %>%
@@ -419,7 +419,10 @@ if (split_threshold_plot) {
 p_threshold
 save_plot(
   p_threshold, "task3_threshold_selection",
-  width = if (split_threshold_plot) 9 else 7, height = 4.5
+  width  = if (split_threshold_plot) 9 else 7, height = 4.5,
+  # Two panels need the full text width, the single panel fits one column
+  span   = if (split_threshold_plot) "full" else "column",
+  report_height = if (split_threshold_plot) 3 else 2.8
 )
 ```
 
@@ -493,7 +496,7 @@ p_degree <- ggplot(degree_dist, aes(x = k, y = p)) +
   )
 
 p_degree
-save_plot(p_degree, "task3_degree_distribution", width = 8, height = 4)
+save_plot(p_degree, "task3_degree_distribution", width = 8, height = 4, report_height = 2.3)
 ```
 
 The plot shows the degree distribution on log–log axes together with the fitted line. For a scale-free network, the points would lie on this line. In cancer, the points roughly follow the line for low degrees ($k \le 10$) but scatter widely for higher degrees. In normal tissue, the distribution is much flatter, with few low-degree genes and many genes with degrees between about 10 and 170. Most high degrees are reached by only one or two genes, which forms the horizontal rows of points at the bottom. Instead of a few extremely connected hubs, both networks contain many genes with a moderately high degree.
@@ -550,7 +553,7 @@ p_degree_ecdf <- ggplot(degree_values, aes(x = degree, colour = condition)) +
   )
 
 p_degree_ecdf
-save_plot(p_degree_ecdf, "task3_degree_ecdf", width = 7, height = 4)
+save_plot(p_degree_ecdf, "task3_degree_ecdf", width = 7, height = 4, report_height = 2.4)
 ```
 
 The plot shows, for each degree $k$, the share of genes with at most this degree, and the dashed lines mark the hub cutoff of each network. The cancer curve rises steeply. Half of the connected genes have 12 or fewer partners, and a hub needs at least 72. In normal tissue, the curve rises more slowly (median 44), and the cutoff lies at 140. Because the normal network is denser, a gene needs about twice as many connections to count as a hub there.
@@ -951,7 +954,7 @@ p_ego_large <- clusterProfiler::dotplot(ego_large_comms, showCategory = 3, label
   )
 
 p_ego_large
-save_plot(p_ego_large, "task3_go_bp_major_communities", width = 10, height = 7.5)
+save_plot(p_ego_large, "task3_go_bp_major_communities", width = 10, height = 7.5, span = "full")
 
 pathway_genes_df <- as.data.frame(ego_large_comms) %>%
   dplyr::mutate(

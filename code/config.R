@@ -83,6 +83,9 @@ condition_colors <- c(
   normal = "steelblue"
 )
 
+# Cancer, normal and differential network side by side (combined Task 3/4 figures)
+network_colors <- c(condition_colors, differential = "seagreen")
+
 regulation_colors <- c(
   "Up-regulated"    = "firebrick",
   "Down-regulated"  = "steelblue",
@@ -131,36 +134,72 @@ if (requireNamespace("ggplot2", quietly = TRUE)) {
 # save only one version.
 figure_versions <- c("title", "no_title")
 
-# Save a ggplot object as vector PDF in images/ and/or images/no_title/
-save_plot <- function(plot, name, width = 7, height = 5) {
+# Report figures (images/no_title/) are rendered at their printed size, so they
+# are included in LaTeX at 1:1 without scaling and the font size stays as set.
+# Two-column layout: span = "column" -> \columnwidth (figure),
+#                    span = "full"   -> \textwidth   (figure*).
+report_widths    <- c(column = 3.31, full = 6.85) # inches
+report_font_size <- 9                              # pt, base text size of report figures
+
+# Printed size of a report figure: the given width class, and either an explicit
+# height or the height of the notebook version scaled to keep its aspect ratio
+report_size <- function(width, height, span, report_height = NULL) {
+  span <- match.arg(span, names(report_widths))
+  w    <- report_widths[[span]]
+  c(width = w, height = if (is.null(report_height)) height * w / width else report_height)
+}
+
+# Save a ggplot object as vector PDF in images/ (notebook size, with title)
+# and/or images/no_title/ (printed size, without title, report font size)
+save_plot <- function(plot, name, width = 7, height = 5,
+                      span = "column", report_height = NULL) {
   file <- paste0(name, ".pdf")
 
   if ("title" %in% figure_versions) {
     ggplot2::ggsave(image_path(file), plot, width = width, height = height)
   }
   if ("no_title" %in% figure_versions) {
-    # On a patchwork, `+ labs()` would only change the last panel, so the
-    # panel titles of combined plots are kept as they are
-    plot_no_title <- if (inherits(plot, "patchwork")) {
-      plot
+    # Changing the root text size rescales all theme text (titles, axes,
+    # legends, strips), as these are defined relative to it
+    report_theme <- ggplot2::theme(text = ggplot2::element_text(size = report_font_size))
+
+    # On a patchwork, `+` would only change the last panel: `&` applies the
+    # theme to all panels, and the panel titles of combined plots are kept
+    plot_report <- if (inherits(plot, "patchwork")) {
+      plot & report_theme
     } else {
-      plot + ggplot2::labs(title = NULL, subtitle = NULL)
+      plot + ggplot2::labs(title = NULL, subtitle = NULL) + report_theme
     }
+
+    size <- report_size(width, height, span, report_height)
     dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)
-    ggplot2::ggsave(image_path(file, title = FALSE), plot_no_title, width = width, height = height)
+    ggplot2::ggsave(
+      image_path(file, title = FALSE), plot_report,
+      width = size[["width"]], height = size[["height"]]
+    )
   }
 }
 
-# Save a base R / igraph plot as PDF in images/ and/or images/no_title/.
-# plot_fn takes one argument, show_title (TRUE/FALSE), and draws the plot.
-save_base_plot <- function(plot_fn, name, width = 10, height = 4.5) {
+# Save a base R / igraph plot as PDF in images/ and/or images/no_title/ (same
+# sizing rules as save_plot). plot_fn takes one argument, show_title
+# (TRUE/FALSE), and draws the plot.
+save_base_plot <- function(plot_fn, name, width = 10, height = 4.5,
+                           span = "full", report_height = NULL) {
   file <- paste0(name, ".pdf")
 
   for (version in intersect(c("title", "no_title"), figure_versions)) {
     with_title <- version == "title"
-    if (!with_title) dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)
 
-    grDevices::pdf(image_path(file, title = with_title), width = width, height = height)
+    if (with_title) {
+      grDevices::pdf(image_path(file), width = width, height = height)
+    } else {
+      size <- report_size(width, height, span, report_height)
+      dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)
+      grDevices::pdf(
+        image_path(file, title = FALSE),
+        width = size[["width"]], height = size[["height"]], pointsize = report_font_size
+      )
+    }
     tryCatch(plot_fn(show_title = with_title), finally = grDevices::dev.off())
   }
 }
