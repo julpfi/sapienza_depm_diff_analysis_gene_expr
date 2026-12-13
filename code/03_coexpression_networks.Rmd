@@ -902,7 +902,11 @@ t3_hub_symbols <- sort(unique(na.omit(unname(gene_symbol[all_t3_hubs]))))
 ```
 
 ```{r enrich_large_communities, fig.width=10, fig.height=7.5}
-extract_large_comm_lists <- function(g, condition_label, resolution = comm_resolution, min_nodes = min_comm_size) {
+extract_large_comm_lists <- function(g, condition_prefix, resolution = comm_resolution, min_nodes = min_comm_size) {
+  prefix_map <- c(cancer = "C", normal = "N", c = "C", n = "N")
+  prefix     <- unname(prefix_map[tolower(condition_prefix)])
+  if (is.na(prefix)) prefix <- toupper(condition_prefix)
+
   res_obj <- get_comm_object(g, resolution = resolution)
   g_sub   <- res_obj$g
   memb    <- membership(res_obj$comm)
@@ -913,13 +917,13 @@ extract_large_comm_lists <- function(g, condition_label, resolution = comm_resol
     ids <- V(g_sub)$name[memb == cid]
     unique(na.omit(unname(gene_symbol[ids])))
   })
-  names(out) <- paste0(tools::toTitleCase(condition_label), "_C", big_ids)
+  names(out) <- paste0(prefix, "_C", big_ids)
   out
 }
 
 comm_gene_lists <- c(
-  extract_large_comm_lists(g_cancer, "cancer", resolution = comm_resolution, min_nodes = min_comm_size),
-  extract_large_comm_lists(g_normal, "normal", resolution = comm_resolution, min_nodes = min_comm_size)
+  extract_large_comm_lists(g_cancer, "C", resolution = comm_resolution, min_nodes = min_comm_size),
+  extract_large_comm_lists(g_normal, "N", resolution = comm_resolution, min_nodes = min_comm_size)
 )
 
 bg_symbols <- unique(na.omit(unname(gene_symbol[rownames(vst_expr)])))
