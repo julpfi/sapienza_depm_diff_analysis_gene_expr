@@ -13,7 +13,7 @@ random_seed       <- 1019
 required_packages <- c(
   "TCGAbiolinks", "SummarizedExperiment", "dplyr", "tibble",
   "DESeq2", "ggplot2", "igraph", "minet", "clusterProfiler",
-  "org.Hs.eg.db", "patchwork", "SNFtool", "survival", "survminer"
+  "org.Hs.eg.db", "patchwork", "ggrepel", "SNFtool", "survival", "survminer"
 )
 
 check_and_load_packages <- function(packages) {
@@ -99,6 +99,17 @@ edge_colors <- c(
   "no edge"       = "grey85"
 )
 
+# Differential edges (Task 4 subnetwork plot): orange/purple, so they share
+# no hue with the red/blue node colors of regulation_colors
+diff_edge_colors <- c(
+  higher = "darkorange2",   # rho higher in cancer (Z >= z_threshold)
+  lower  = "purple4"        # rho lower in cancer (Z <= -z_threshold)
+)
+
+# Co-expression edges by sign of rho (neutral greys, negative also dashed)
+cor_sign_colors    <- c(positive = "grey25", negative = "grey60")
+cor_sign_linetypes <- c(positive = "solid",  negative = "22")
+
 hub_colors <- c(
   "cancer-only hub" = condition_colors[["cancer"]],
   "normal-only hub" = condition_colors[["normal"]],
@@ -149,27 +160,73 @@ report_size <- function(width, height, span, report_height = NULL) {
   c(width = w, height = if (is.null(report_height)) height * w / width else report_height)
 }
 
+# Font size (pt) of small report text such as legend labels and cell numbers.
+# geom_text() sizes are in mm: size = pt / ggplot2::.pt (7.5 pt -> about 2.6)
+report_small_font_size <- 7.5
+
+# Compact one-line legend for narrow report figures: no legend title (the
+# caption names it), smaller labels and less space between the keys
+report_compact_legend <- ggplot2::theme(
+  legend.title       = ggplot2::element_blank(),
+  legend.text        = ggplot2::element_text(size = report_small_font_size),
+  legend.key.spacing = grid::unit(2, "pt"),
+  legend.key.size    = grid::unit(0.9, "lines"),
+  legend.margin      = ggplot2::margin(0, 0, 0, 0),
+  legend.box.spacing = grid::unit(3, "pt")
+)
+
+# Copy of a ggplot where the fixed parameters of all text layers (geom_text,
+# geom_label) are changed, e.g. size or fontface. The layers are cloned, so
+# the original plot (notebook version) stays unchanged.
+restyle_text_layers <- function(plot, ...) {
+  plot$layers <- lapply(plot$layers, function(layer) {
+    if (!inherits(layer$geom, c("GeomText", "GeomLabel"))) return(layer)
+    # Shallow copy of the layer environment (a ggproto child would recurse in ggplot2 4.x)
+    copy <- rlang::env_clone(layer)
+    attributes(copy) <- attributes(layer)
+    layer <- copy
+    layer$aes_params <- utils::modifyList(layer$aes_params, list(...))
+    layer
+  })
+  plot
+}
+
+# Report version of a ggplot: no title and subtitle, report font size, then
+# the optional report_tweaks, either a list of ggplot components (added with
+# `+`) or a function that takes and returns the plot
+report_version <- function(plot, report_tweaks = NULL) {
+  # Changing the root text size rescales all theme text (titles, axes,
+  # legends, strips), as these are defined relative to it
+  report_theme <- ggplot2::theme(text = ggplot2::element_text(size = report_font_size))
+
+  # On a patchwork, `+` would only change the last panel: `&` applies the
+  # theme to all panels, and the panel titles of combined plots are kept
+  if (inherits(plot, "patchwork")) {
+    plot <- plot & report_theme
+  } else {
+    plot <- plot + ggplot2::labs(title = NULL, subtitle = NULL) + report_theme
+  }
+
+  if (is.function(report_tweaks)) {
+    plot <- report_tweaks(plot)
+  } else if (!is.null(report_tweaks)) {
+    plot <- plot + report_tweaks
+  }
+  plot
+}
+
 # Save a ggplot object as vector PDF in images/ (notebook size, with title)
-# and/or images/no_title/ (printed size, without title, report font size)
+# and/or images/no_title/ (printed size, see report_version()).
+# report_tweaks changes only the report version (e.g. a compact legend).
 save_plot <- function(plot, name, width = 7, height = 5,
-                      span = "column", report_height = NULL) {
+                      span = "column", report_height = NULL, report_tweaks = NULL) {
   file <- paste0(name, ".pdf")
 
   if ("title" %in% figure_versions) {
     ggplot2::ggsave(image_path(file), plot, width = width, height = height)
   }
   if ("no_title" %in% figure_versions) {
-    # Changing the root text size rescales all theme text (titles, axes,
-    # legends, strips), as these are defined relative to it
-    report_theme <- ggplot2::theme(text = ggplot2::element_text(size = report_font_size))
-
-    # On a patchwork, `+` would only change the last panel: `&` applies the
-    # theme to all panels, and the panel titles of combined plots are kept
-    plot_report <- if (inherits(plot, "patchwork")) {
-      plot & report_theme
-    } else {
-      plot + ggplot2::labs(title = NULL, subtitle = NULL) + report_theme
-    }
+    plot_report <- report_version(plot, report_tweaks)
 
     size <- report_size(width, height, span, report_height)
     dir.create(image_no_title_dir, showWarnings = FALSE, recursive = TRUE)

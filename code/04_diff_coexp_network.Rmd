@@ -235,6 +235,73 @@ cat(
 
 The positive subnetwork has 3,203 edges and 26 hubs, and the negative subnetwork has 3,616 edges and 25 hubs. Only 4 genes are hubs in both, so the hubs of increasing and of decreasing correlation are largely different genes.
 
+The next chunk summarizes the most connected genes of each signed subnetwork and the key numbers of the hub analysis. For each subnetwork, the table lists the five genes with the highest degree (ties at the fifth place are kept), their regulation from Task 2 and whether they are hubs of a Task 3 co-expression network.
+
+```{r diff_signed_hubs_summary}
+# Top n genes by degree in a subnetwork, keeping ties at the n-th place
+top_hubs_by_degree <- function(hubs, subnetwork, n = 5) {
+  cutoff <- sort(hubs, decreasing = TRUE)[n]
+  top    <- hubs[hubs >= cutoff]
+  data.frame(
+    subnetwork       = subnetwork,
+    gene_id          = names(top),
+    gene_name        = unname(gene_symbol[names(top)]),
+    degree           = as.integer(top),
+    stringsAsFactors = FALSE
+  )
+}
+
+signed_hubs_top5 <- dplyr::bind_rows(
+  top_hubs_by_degree(hubs_pos, paste0("positive (Z >= ", z_threshold, ")")),
+  top_hubs_by_degree(hubs_neg, paste0("negative (Z <= -", z_threshold, ")"))
+) %>%
+  dplyr::mutate(
+    regulation = dplyr::case_when(
+      degs$status[match(gene_id, degs$gene_id)] == "Up-regulated"   ~ "up",
+      degs$status[match(gene_id, degs$gene_id)] == "Down-regulated" ~ "down",
+      TRUE                                                          ~ NA_character_
+    ),
+    task3_hub = dplyr::case_when(
+      gene_id %in% names(hubs_cancer) & gene_id %in% names(hubs_normal) ~ "cancer and normal",
+      gene_id %in% names(hubs_cancer)                                   ~ "cancer",
+      gene_id %in% names(hubs_normal)                                   ~ "normal",
+      TRUE                                                              ~ "none"
+    )
+  )
+
+signed_hubs_top5
+write.csv(signed_hubs_top5, results_path("task4_signed_hubs_top5.csv"), row.names = FALSE)
+
+# Hub counts of the signed subnetworks (positive + negative - both = unique signed hubs)
+hubs_pos_neg <- intersect(names(hubs_pos), names(hubs_neg))
+cat(
+  "Hubs positive:", length(hubs_pos), "| negative:", length(hubs_neg),
+  "| in both:", length(hubs_pos_neg),
+  "| unique signed hubs:", length(union(names(hubs_pos), names(hubs_neg))), "\n"
+)
+
+# Full differential network: hub cutoff and largest connected component
+lcc_size_diff <- max(components(g_diff)$csize)
+cat(
+  "Full network (|Z| >=", z_threshold, ") -> hubs:", length(hubs_diff),
+  "| hub degree cutoff (lowest hub degree):", min(hubs_diff),
+  "| LCC:", lcc_size_diff, "of", vcount(g_diff), "genes",
+  sprintf("(%.1f%%)", 100 * lcc_size_diff / vcount(g_diff)), "\n"
+)
+
+# Genes that are hubs in the full network and in both signed subnetworks,
+# and whether they are also normal hubs (see the triple hubs section below)
+hubs_all_three <- intersect(names(hubs_diff), hubs_pos_neg)
+data.frame(
+  gene_id    = hubs_all_three,
+  gene_name  = unname(gene_symbol[hubs_all_three]),
+  deg_full   = as.integer(hubs_diff[hubs_all_three]),
+  deg_pos    = as.integer(hubs_pos[hubs_all_three]),
+  deg_neg    = as.integer(hubs_neg[hubs_all_three]),
+  normal_hub = hubs_all_three %in% names(hubs_normal)
+)
+```
+
 ## Types of Correlation Change
 
 To interpret the two subnetworks, we classify each differential edge by how its Spearman correlation changes from normal to cancer tissue. The correlation can change its sign (sign flip), keep its sign and become stronger, or keep its sign and become weaker.
@@ -410,7 +477,7 @@ Two of them have known links to prostate cancer. KLK15 is a kallikrein that is u
 
 The top differential hub, AL358334.2, and its 15 neighbors with the largest $|Z|$ are shown side by side in the normal network, the cancer network and the differential network. All three panels use the same layout, so each gene keeps its position, and the node colors show whether a gene is up- or down-regulated in cancer.
 
-```{r diff_top_hub_3panel_subnetwork_plot, fig.width=15, fig.height=5.2}
+```{r diff_top_hub_3panel_subnetwork_plot, fig.width=15, fig.height=5.8}
 top_hub_id <- names(hubs_diff)[1]
 
 all_nbr_ids <- names(neighbors(g_diff, top_hub_id))
@@ -474,135 +541,262 @@ make_sub_edges <- function(mat, ids, cutoff, sign = c("abs", "positive", "negati
   )
 }
 
-build_state_panel <- function(edge_df, panel_title, edge_col, width_range = c(0.4, 2.0)) {
+edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, sign = "abs")
+edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, sign = "abs")
+
+diff_edge_labels <- c(
+  higher = paste0("Higher in cancer (Z >= ", z_threshold, ")"),
+  lower  = paste0("Lower in cancer (Z <= -", z_threshold, ")")
+)
+edges_diff_sub <- dplyr::bind_rows(
+  make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "positive") %>%
+    dplyr::mutate(direction = "higher"),
+  make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "negative") %>%
+    dplyr::mutate(direction = "lower")
+)
+
+# Sizes of the notebook and the report version (report: full text width, ~8 pt text)
+panel_sizes <- list(
+  notebook = list(base = 12, label = 3.2, hub_label = 4.0, node = 4.2, hub_node = 7.2,
+                  width = c(0.4, 2.0), expand = 0.15, compact = FALSE),
+  # Compact report version: only the hub edges, smaller margins, legend on top
+  report   = list(base = 8, label = report_small_font_size / .pt, hub_label = 8 / .pt,
+                  node = 2.4, hub_node = 4.2, width = c(0.3, 1.3), expand = 0.07,
+                  compact = TRUE)
+)
+
+# Compact version: one edge legend for all panels (sign of rho in a and b,
+# direction of the change in c)
+compact_edge_colors <- c(
+  positive = cor_sign_colors[["positive"]],
+  negative = cor_sign_colors[["negative"]],
+  higher   = diff_edge_colors[["higher"]],
+  lower    = diff_edge_colors[["lower"]]
+)
+compact_edge_linetypes <- c(
+  positive = cor_sign_linetypes[["positive"]], negative = cor_sign_linetypes[["negative"]],
+  higher = "solid", lower = "solid"
+)
+compact_edge_labels <- c(
+  positive = "Positive rho (a, b)", negative = "Negative rho (a, b)",
+  higher   = "Higher in cancer (c)", lower = "Lower in cancer (c)"
+)
+
+# One panel of the subnetwork. type = "state": co-expression edges colored by
+# the sign of rho (width = |rho|); type = "diff": differential edges colored by
+# the direction of the change (width = |Z|). Node fill = regulation in cancer.
+build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
+                            show_sign_legend = TRUE) {
+  type <- match.arg(type)
   edge_df <- edge_df %>%
     dplyr::mutate(
       mag         = abs(val),
-      touches_top = (from == top_hub_id | to == top_hub_id)
+      touches_top = from == top_hub_id | to == top_hub_id,
+      sign        = ifelse(val > 0, "positive", "negative")
     )
 
-  ggplot() +
-    geom_segment(
-      data = dplyr::filter(edge_df, !touches_top),
-      aes(x = x, y = y, xend = x_end, yend = y_end, linewidth = mag),
-      color = edge_col, alpha = 0.35
-    ) +
-    geom_segment(
-      data = dplyr::filter(edge_df, touches_top),
-      aes(x = x, y = y, xend = x_end, yend = y_end, linewidth = mag),
-      color = edge_col, alpha = 0.85
-    ) +
-    scale_linewidth_continuous(range = width_range, guide = "none") +
+  # Room around the nodes so that no label is clipped
+  rng_x <- diff(range(node_pos$x))
+  rng_y <- diff(range(node_pos$y))
+
+  if (sz$compact) {
+    # Only the edges of the hub, all in one edge legend (shown once, in panel c)
+    edge_df <- edge_df %>%
+      dplyr::filter(touches_top) %>%
+      dplyr::mutate(edge_class = if (type == "state") sign else direction)
+  }
+
+  p <- ggplot(edge_df, aes(x = x, y = y, xend = x_end, yend = y_end, linewidth = mag))
+
+  if (sz$compact) {
+    edge_guide <- if (type == "diff") {
+      guide_legend(order = 2, nrow = 1, override.aes = list(linewidth = 0.7, alpha = 1))
+    } else {
+      "none"
+    }
+    p <- p +
+      # show.legend = TRUE: keys also for the edge classes of panels a and b
+      geom_segment(aes(colour = edge_class, linetype = edge_class), alpha = 0.85,
+                   show.legend = c(colour = TRUE, linetype = TRUE, fill = FALSE)) +
+      scale_colour_manual(
+        values = compact_edge_colors, labels = compact_edge_labels, name = "Edge",
+        limits = names(compact_edge_colors), drop = FALSE, guide = edge_guide
+      ) +
+      scale_linetype_manual(
+        values = compact_edge_linetypes, labels = compact_edge_labels, name = "Edge",
+        limits = names(compact_edge_linetypes), drop = FALSE, guide = edge_guide
+      )
+  } else if (type == "state") {
+    p <- p +
+      geom_segment(aes(colour = sign, linetype = sign, alpha = touches_top)) +
+      scale_colour_manual(
+        values = cor_sign_colors, labels = c(positive = "Positive", negative = "Negative"),
+        name = "Correlation (a, b)", drop = FALSE, limits = names(cor_sign_colors)
+      ) +
+      scale_linetype_manual(
+        values = cor_sign_linetypes, labels = c(positive = "Positive", negative = "Negative"),
+        name = "Correlation (a, b)", drop = FALSE, limits = names(cor_sign_linetypes)
+      )
+  } else {
+    p <- p +
+      geom_segment(aes(colour = direction, alpha = touches_top)) +
+      scale_colour_manual(
+        values = diff_edge_colors, labels = diff_edge_labels, name = "Edge",
+        drop = FALSE, limits = names(diff_edge_colors)
+      )
+  }
+
+  # Hub label below its node: compact = right below without a leader line
+  hub_nudge <- if (sz$compact) -0.075 * rng_y else -0.13 * rng_y
+  hub_seg   <- if (sz$compact) NA else "grey50"
+  p +
+    scale_alpha_manual(values = c("FALSE" = 0.35, "TRUE" = 0.85), guide = "none") +
+    scale_linewidth_continuous(range = sz$width, guide = "none") +
     geom_point(
-      data = dplyr::filter(node_pos, !is_top),
-      aes(x = x, y = y, fill = de_status),
-      shape = 21, size = 4.2, color = "grey25", stroke = 0.6
+      data = dplyr::filter(node_pos, !is_top), aes(x = x, y = y, fill = de_status),
+      shape = 21, size = sz$node, colour = "grey25", stroke = 0.5, inherit.aes = FALSE
     ) +
     geom_point(
-      data = dplyr::filter(node_pos, is_top),
-      aes(x = x, y = y, fill = de_status),
-      shape = 21, size = 7.2, color = "black", stroke = 1.1
+      data = dplyr::filter(node_pos, is_top), aes(x = x, y = y, fill = de_status),
+      shape = 21, size = sz$hub_node, colour = "black", stroke = 1, inherit.aes = FALSE
     ) +
-    scale_fill_manual(values = node_fill_vals, name = "Node status") +
-    geom_text(
+    scale_fill_manual(
+      values = node_fill_vals, name = "Gene",
+      limits = names(node_fill_vals), drop = FALSE
+    ) +
+    # One repel layer for all labels, so the hub label (nudged above its node,
+    # bold) and the other labels avoid each other and the nodes
+    ggrepel::geom_text_repel(
       data = node_pos,
-      aes(x = x, y = y, label = gene_name),
-      size          = ifelse(node_pos$is_top, 3.2, 2.5),
-      fontface      = ifelse(node_pos$is_top, "bold", "plain"),
-      vjust         = -1.15,
-      color         = "black",
-      check_overlap = TRUE
+      aes(x = x, y = y, label = gene_name,
+          fontface = ifelse(is_top, "bold", "plain"),
+          size = ifelse(is_top, sz$hub_label, sz$label),
+          point.size = ifelse(is_top, sz$hub_node, sz$node),
+          segment.colour = ifelse(is_top, hub_seg, "grey50")),
+      nudge_y            = ifelse(node_pos$is_top, hub_nudge, 0),
+      point.padding      = 0.1,
+      box.padding        = 0.25,
+      force              = 3,
+      force_pull         = 0.5,
+      max.iter           = 1e5,
+      max.time           = 3,
+      min.segment.length = 0.1,
+      segment.size       = 0.25,
+      max.overlaps       = Inf,
+      seed               = random_seed,
+      inherit.aes        = FALSE
     ) +
+    # Label size and node clearance (point.size) as given, in ggplot size units
+    scale_continuous_identity(aesthetics = c("size", "point.size")) +
+    scale_colour_identity(aesthetics = "segment.colour") +
+    scale_x_continuous(expand = expansion(mult = sz$expand)) +
+    scale_y_continuous(expand = expansion(mult = sz$expand)) +
+    coord_cartesian(clip = "off") +
     labs(title = panel_title, x = NULL, y = NULL) +
-    guides(fill = guide_legend(override.aes = list(size = 4, colour = "grey25", stroke = 0.6))) +
+    guides(
+      fill = guide_legend(order = 1, override.aes = list(size = 3, colour = "grey25", stroke = 0.5))
+    ) +
+    (if (!sz$compact) guides(
+      colour = if (type == "state" && !show_sign_legend) "none" else
+        guide_legend(order = if (type == "state") 2 else 3,
+                     override.aes = list(linewidth = 0.9, alpha = 1)),
+      linetype = if (!show_sign_legend) "none" else
+        guide_legend(order = 2, override.aes = list(linewidth = 0.9, alpha = 1))
+    )) +
     theme_project() +
     theme(
+      text       = element_text(size = sz$base),
+      plot.title = element_text(face = "bold", size = sz$base),
       axis.text  = element_blank(),
       axis.ticks = element_blank(),
       panel.grid = element_blank()
     )
 }
 
-edges_norm_sub <- make_sub_edges(cor_normal, sub_ids, cutoff = cor_threshold, sign = "abs")
-edges_canc_sub <- make_sub_edges(cor_cancer, sub_ids, cutoff = cor_threshold, sign = "abs")
+# Three panels with shared node positions; legends in rows below the panels
+build_3panel <- function(sz) {
+  panels <- build_sub_panel(edges_norm_sub, "state", "(a) Normal", sz) |
+    build_sub_panel(edges_canc_sub, "state", "(b) Cancer", sz, show_sign_legend = FALSE) |
+    build_sub_panel(edges_diff_sub, "diff", "(c) Differential", sz)
+  # Compact version: collected legend in its own row above the panels
+  layout <- if (sz$compact) {
+    patchwork::guide_area() / panels +
+      patchwork::plot_layout(guides = "collect", heights = c(0.16, 1))
+  } else {
+    panels + patchwork::plot_layout(guides = "collect")
+  }
+  layout &
+    if (sz$compact) {
+      # Like the other report figures: legend on top, plain titles, compact keys
+      theme(
+        legend.position    = "top",
+        legend.box         = "vertical",
+        legend.spacing.y   = grid::unit(1, "pt"),
+        legend.margin      = margin(0, 0, 0, 0),
+        legend.box.spacing = grid::unit(2, "pt"),
+        legend.key.size    = grid::unit(0.9, "lines"),
+        legend.key.spacing.x = grid::unit(3, "pt"),
+        legend.title       = element_text(size = sz$base),
+        legend.text        = element_text(size = sz$base),
+        plot.margin        = margin(2, 4, 2, 4)
+      )
+    } else {
+      theme(
+        legend.position    = "bottom",
+        legend.box         = "vertical",
+        legend.box.just    = "left",
+        legend.spacing.y   = grid::unit(0, "pt"),
+        legend.margin      = margin(0, 0, 0, 0),
+        legend.title       = element_text(size = sz$base, face = "bold"),
+        legend.text        = element_text(size = sz$base)
+      )
+    }
+}
 
-edges_diff_pos_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "positive") %>%
-  dplyr::mutate(rewire_dir = "rho higher in cancer (Z >= 3)")
-edges_diff_neg_sub <- make_sub_edges(z_diff, sub_ids, cutoff = z_threshold, sign = "negative") %>%
-  dplyr::mutate(rewire_dir = "rho lower in cancer (Z <= -3)")
-edges_diff_sub <- dplyr::bind_rows(edges_diff_pos_sub, edges_diff_neg_sub)
-
-p_sub_norm <- build_state_panel(
-  edges_norm_sub,
-  panel_title = paste0("Normal (|rho| >= ", cor_threshold, ")"),
-  edge_col    = condition_colors[["normal"]]
-)
-
-p_sub_canc <- build_state_panel(
-  edges_canc_sub,
-  panel_title = paste0("Cancer (|rho| >= ", cor_threshold, ")"),
-  edge_col    = condition_colors[["cancer"]]
-)
-
-p_sub_diff <- ggplot() +
-  geom_segment(
-    data = edges_diff_sub %>% dplyr::filter(from != top_hub_id & to != top_hub_id),
-    aes(x = x, y = y, xend = x_end, yend = y_end, color = rewire_dir, linewidth = abs(val)),
-    alpha = 0.35
-  ) +
-  geom_segment(
-    data = edges_diff_sub %>% dplyr::filter(from == top_hub_id | to == top_hub_id),
-    aes(x = x, y = y, xend = x_end, yend = y_end, color = rewire_dir, linewidth = abs(val)),
-    alpha = 0.85
-  ) +
-  scale_color_manual(
-    values = c(
-      "rho higher in cancer (Z >= 3)" = condition_colors[["cancer"]],
-      "rho lower in cancer (Z <= -3)" = condition_colors[["normal"]]
-    ),
-    name = "Differential edge"
-  ) +
-  scale_linewidth_continuous(range = c(0.4, 2.0), guide = "none") +
-  geom_point(
-    data = dplyr::filter(node_pos, !is_top),
-    aes(x = x, y = y, fill = de_status),
-    shape = 21, size = 4.2, color = "grey25", stroke = 0.6
-  ) +
-  geom_point(
-    data = dplyr::filter(node_pos, is_top),
-    aes(x = x, y = y, fill = de_status),
-    shape = 21, size = 7.2, color = "black", stroke = 1.1
-  ) +
-  scale_fill_manual(values = node_fill_vals, name = "Node status") +
-  geom_text(
-    data = node_pos,
-    aes(x = x, y = y, label = gene_name),
-    size          = ifelse(node_pos$is_top, 3.2, 2.5),
-    fontface      = ifelse(node_pos$is_top, "bold", "plain"),
-    vjust         = -1.15,
-    color         = "black",
-    check_overlap = TRUE
-  ) +
-  labs(title = paste0("Differential (|Z| >= ", z_threshold, ")"), x = NULL, y = NULL) +
-  guides(
-    fill  = guide_legend(override.aes = list(size = 4, colour = "grey25", stroke = 0.6)),
-    color = guide_legend(override.aes = list(linewidth = 1.3, alpha = 1))
-  ) +
-  theme_project() +
-  theme(
-    axis.text  = element_blank(),
-    axis.ticks = element_blank(),
-    panel.grid = element_blank()
+p_3panel_sub <- build_3panel(panel_sizes$notebook) +
+  patchwork::plot_annotation(
+    title = paste0(
+      "Top differential hub ", gene_symbol[[top_hub_id]], " and its ", top_k,
+      " neighbors (|rho| >= ", cor_threshold, ", |Z| >= ", z_threshold, ")"
+    )
   )
 
-p_3panel_sub <- (p_sub_norm | p_sub_canc | p_sub_diff) +
-  patchwork::plot_layout(guides = "collect") &
-  theme(legend.position = "bottom")
-
 p_3panel_sub
-save_plot(p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.2,
-          span = "full", report_height = 3.2)
+# The report version is built at its printed size (smaller nodes, labels and text)
+save_plot(
+  p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.8,
+  span = "full", report_height = 2.8,
+  report_tweaks = function(p) build_3panel(panel_sizes$report)
+)
 ```
+
+Numbers for the caption and the text: the edges between AL358334.2 and its 15 neighbors (and all edges among the 16 genes) in each network, and the regulation of the 15 neighbors.
+
+```{r diff_top_hub_subnetwork_counts}
+count_sub_edges <- function(edge_df, network) {
+  hub_edges <- dplyr::filter(edge_df, from == top_hub_id | to == top_hub_id)
+  data.frame(
+    network        = network,
+    hub_edges      = nrow(hub_edges),
+    hub_positive   = sum(hub_edges$val > 0),
+    hub_negative   = sum(hub_edges$val < 0),
+    all_edges      = nrow(edge_df),
+    all_positive   = sum(edge_df$val > 0),
+    all_negative   = sum(edge_df$val < 0)
+  )
+}
+
+# Positive/negative = sign of rho (normal, cancer) or of Z (differential)
+dplyr::bind_rows(
+  count_sub_edges(edges_norm_sub, "normal"),
+  count_sub_edges(edges_canc_sub, "cancer"),
+  count_sub_edges(edges_diff_sub, "differential")
+)
+
+# Regulation of the 15 neighbors
+table(node_pos$de_status[!node_pos$is_top])
+```
+
 
 In normal tissue, the neighborhood of AL358334.2 ($k = 169$ in the differential network) forms a densely connected module. In cancer, almost all of these edges disappear. In the differential network, the edges split into two colors, but both reflect the same loss. In normal tissue, AL358334.2 is strongly positively correlated with other down-regulated genes (e.g. CLU $\rho = 0.74$, SERPINA5 $0.74$, SNCG $0.66$) and strongly negatively correlated with up-regulated genes (e.g. DRAIC $\rho = -0.86$, BEND4 $-0.79$, SIM2 $-0.68$). In cancer, both groups of correlations move toward zero or weakly reverse (CLU $-0.48$, DRAIC $-0.08$, BEND4 $0.28$), which gives $Z \le -3$ for the first group and $Z \ge 3$ for the second. AL358334.2 therefore leaves a coordinated program of normal tissue rather than gaining new partners in cancer.
 

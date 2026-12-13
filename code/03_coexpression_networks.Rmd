@@ -422,7 +422,9 @@ save_plot(
   width  = if (split_threshold_plot) 9 else 7, height = 4.5,
   # Two panels need the full text width, the single panel fits one column
   span   = if (split_threshold_plot) "full" else "column",
-  report_height = if (split_threshold_plot) 3 else 2.8
+  report_height = if (split_threshold_plot) 3 else 2.8,
+  # Report version: only the color legend, the caption explains solid and dashed
+  report_tweaks = guides(linetype = "none")
 )
 ```
 
@@ -824,6 +826,12 @@ plot_communities <- function(g, hub_ids, title_txt, resolution = 1.0,
     )
 }
 
+# Report version: compact legend on one row (two rows, filled row by row, for more than 8 communities)
+report_comm_legend <- function(p) {
+  n_com <- length(ggplot_build(p)$plot$scales$get_scales("colour")$get_limits())
+  p + report_compact_legend + guides(colour = guide_legend(nrow = if (n_com > 8) 2 else 1, byrow = TRUE))
+}
+
 p_comm_cancer_res1 <- plot_communities(
   g_cancer, names(hubs_cancer), "Cancer",
   resolution = 1.0, show_res = FALSE
@@ -835,8 +843,8 @@ p_comm_normal_res1 <- plot_communities(
 
 p_comm_cancer_res1
 p_comm_normal_res1
-save_plot(p_comm_cancer_res1, "task3_communities_hubs_cancer_res1", width = 6, height = 5)
-save_plot(p_comm_normal_res1, "task3_communities_hubs_normal_res1", width = 6, height = 5)
+save_plot(p_comm_cancer_res1, "task3_communities_hubs_cancer_res1", width = 6, height = 5, report_tweaks = report_comm_legend)
+save_plot(p_comm_normal_res1, "task3_communities_hubs_normal_res1", width = 6, height = 5, report_tweaks = report_comm_legend)
 ```
 
 With the default resolution ($\gamma = 1.0$), Louvain finds many small communities at the edge of the network, which splits the enrichment analysis into many small gene sets. Lowering the resolution to $\gamma = 0.50$ merges closely related groups into larger modules while keeping the main divisions. Communities with at least 15 genes (`min_comm_size = 15`) are kept as major modules for the enrichment analysis.
@@ -886,15 +894,15 @@ p_comm_normal <- plot_communities(g_normal, names(hubs_normal), "Normal", resolu
 
 p_comm_cancer
 p_comm_normal
-save_plot(p_comm_cancer, "task3_communities_hubs_cancer", width = 6, height = 5)
-save_plot(p_comm_normal, "task3_communities_hubs_normal", width = 6, height = 5)
+save_plot(p_comm_cancer, "task3_communities_hubs_cancer", width = 6, height = 5, report_tweaks = report_comm_legend)
+save_plot(p_comm_normal, "task3_communities_hubs_normal", width = 6, height = 5, report_tweaks = report_comm_legend)
 ```
 
-At $\gamma = 0.50$, both networks consist of a few major modules (Cancer_C1 to Cancer_C4 and Normal_C1 to Normal_C3) and some small fragments. In cancer, the hubs are split between two modules, with 24 hubs in Cancer_C3 and 3 in Cancer_C1. In normal tissue, all 28 hubs lie in Normal_C2 and therefore form one central module.
+At $\gamma = 0.50$, both networks consist of a few major modules and some small fragments. The modules are named by condition (C for cancer, N for normal) and community number, so C_C1 to C_C4 in cancer and N_C1 to N_C3 in normal tissue. In cancer, the hubs are split between two modules, with 24 hubs in C_C3 and 3 in C_C1. In normal tissue, all 28 hubs lie in N_C2 and therefore form one central module.
 
 ## Functional Enrichment of Major Communities
 
-The communities show where DEGs and hubs cluster, but not which biological processes they represent. This is especially relevant because all 27 cancer-only hubs are down-regulated (24 in Cancer_C3 and 3 in Cancer_C1). We therefore run a Gene Ontology over-representation analysis for biological processes (GO BP) on each major community with `clusterProfiler::compareCluster()`. All expressed genes serve as background, and the p-values are adjusted with the Benjamini–Hochberg method (adjusted p < 0.05).
+The communities show where DEGs and hubs cluster, but not which biological processes they represent. This is especially relevant because all 27 cancer-only hubs are down-regulated (24 in C_C3 and 3 in C_C1). We therefore run a Gene Ontology over-representation analysis for biological processes (GO BP) on each major community with `clusterProfiler::compareCluster()`. All expressed genes serve as background, and the p-values are adjusted with the Benjamini–Hochberg method (adjusted p < 0.05).
 
 ```{r t3_hub_symbols}
 all_t3_hubs    <- unique(c(names(hubs_cancer), names(hubs_normal)))
@@ -979,9 +987,9 @@ pathway_genes_df <- as.data.frame(ego_large_comms) %>%
 
 The enriched processes form three main groups that appear in both conditions, plus a hormone-related module found only in normal tissue. They match processes known from prostate adenocarcinoma.
 
-1. **Muscle contraction and smooth-muscle development (Cancer_C1 and Normal_C3).** Both communities are enriched for contractile and muscle-related terms such as muscle system process, muscle contraction and striated muscle cell development. This reflects the fibromuscular stroma of the prostate, whose remodeling has been described in bulk and single-cell transcriptomic studies of TCGA-PRAD (Wang et al., 2022).
-2. **Sensory and chemical-stimulus perception (Cancer_C4 and Normal_C2, and weakly Cancer_C2).** These modules contain olfactory G-protein coupled receptors (GPCRs) that are expressed outside the nose, including OR51E2 (PSGR). In prostate cancer cells, activation of OR51E2 by its ligand suppresses proliferation and promotes neuroendocrine trans-differentiation (Abaffy et al., 2018).
-3. **Cell-fate commitment and neuronal differentiation (Cancer_C2, Normal_C2 and Normal_C3).** Neural and lineage terms are consistent with the ability of prostate cancer cells to shift toward a neuroendocrine phenotype. For example, LHX2 drives neuroendocrine trans-differentiation and tumor progression through a glycolysis and histone lactylation loop and the activation of DNMT1 (Jiang et al., 2025). Hormone-related terms appear only in Normal_C1, and Cancer_C3 has no significant GO BP terms.
+1. **Muscle contraction and smooth-muscle development (C_C1 and N_C3).** Both communities are enriched for contractile and muscle-related terms such as muscle system process, muscle contraction and striated muscle cell development. This reflects the fibromuscular stroma of the prostate, whose remodeling has been described in bulk and single-cell transcriptomic studies of TCGA-PRAD (Wang et al., 2022).
+2. **Sensory and chemical-stimulus perception (C_C4 and N_C2, and weakly C_C2).** These modules contain olfactory G-protein coupled receptors (GPCRs) that are expressed outside the nose, including OR51E2 (PSGR). In prostate cancer cells, activation of OR51E2 by its ligand suppresses proliferation and promotes neuroendocrine trans-differentiation (Abaffy et al., 2018).
+3. **Cell-fate commitment and neuronal differentiation (C_C2, N_C2 and N_C3).** Neural and lineage terms are consistent with the ability of prostate cancer cells to shift toward a neuroendocrine phenotype. For example, LHX2 drives neuroendocrine trans-differentiation and tumor progression through a glycolysis and histone lactylation loop and the activation of DNMT1 (Jiang et al., 2025). Hormone-related terms appear only in N_C1, and C_C3 has no significant GO BP terms.
 
 ```{r focused_pathway_genes}
 target_desc <- "detection of chemical stimulus involved in sensory perception"
@@ -1006,9 +1014,9 @@ for (i in seq_len(nrow(matched_rows))) {
 }
 ```
 
-Looking at the term detection of chemical stimulus involved in sensory perception in more detail, it appears in Normal_C2 (8 genes, adjusted p = 5.17e-06) and is split in cancer between Cancer_C4 (7 genes including OR51E2, adjusted p = 6.57e-11) and Cancer_C2 (CST2, OR51D1 and OR52I1, adjusted p = 4.92e-02). None of these genes are degree hubs. OR51E2 is directly linked to neuroendocrine trans-differentiation in prostate cancer (Abaffy et al., 2018), whereas the other OR51 and OR52 genes and CST2 appear only as members of the same modules. Their split across two cancer communities therefore describes a change in module membership rather than an effect of hubs.
+Looking at the term detection of chemical stimulus involved in sensory perception in more detail, it appears in N_C2 (8 genes, adjusted p = 5.17e-06) and is split in cancer between C_C4 (7 genes including OR51E2, adjusted p = 6.57e-11) and C_C2 (CST2, OR51D1 and OR52I1, adjusted p = 4.92e-02). None of these genes are degree hubs. OR51E2 is directly linked to neuroendocrine trans-differentiation in prostate cancer (Abaffy et al., 2018), whereas the other OR51 and OR52 genes and CST2 appear only as members of the same modules. Their split across two cancer communities therefore describes a change in module membership rather than an effect of hubs.
 
-Overall, the GO enrichment identifies the main biological processes of the modules. Notably, Cancer_C3 has no significant GO BP terms, although it contains 24 of the 27 down-regulated cancer-only hubs. This motivates Task 4, which looks directly at how the co-expression of these genes changes between the conditions.
+Overall, the GO enrichment identifies the main biological processes of the modules. Notably, C_C3 has no significant GO BP terms, although it contains 24 of the 27 down-regulated cancer-only hubs. This motivates Task 4, which looks directly at how the co-expression of these genes changes between the conditions.
 
 # Save Results
 

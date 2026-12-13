@@ -315,7 +315,20 @@ p_hub_boxplots <- ggplot(plot_df, aes(x = Gene, y = Z_expr, fill = Community)) +
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
 
 p_hub_boxplots
-save_plot(p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3, span = "full")
+save_plot(
+  p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3,
+  span = "full", report_height = 2.4,
+  # Report version: shorter y title (fits the 2.4 in height), readable gene
+  # names, legend on one line at the top
+  report_tweaks = list(
+    labs(y = "VST Expression (z-score)"),
+    theme(
+      axis.text.x      = element_text(angle = 45, hjust = 1, size = report_small_font_size),
+      legend.position  = "top",
+      legend.direction = "horizontal"
+    )
+  )
+)
 ```
 
 To see which genes distinguish the communities, we test the 84 unique hubs from Tasks 3 and 4 (cancer, normal, differential, positive and negative hubs) with a one-way ANOVA across the three communities. 63 of them differ at FDR < 0.05. As the communities were built from the same DEG profiles, these p-values are only used to rank the genes and not as independent tests. The boxplots show the ten hubs with the largest differences, with expression z-scored across patients.

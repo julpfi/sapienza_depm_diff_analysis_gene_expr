@@ -125,7 +125,14 @@ p_grid_padj_log2FC <- ggplot(
   )
 
 p_grid_padj_log2FC
-save_plot(p_grid_padj_log2FC, "task2_grid_padj_log2FC", width = 7, height = 5)
+# Report version: smaller plain cell numbers and a shorter color bar
+save_plot(
+  p_grid_padj_log2FC, "task2_grid_padj_log2FC", width = 7, height = 5,
+  report_tweaks = function(p) {
+    restyle_text_layers(p, size = report_small_font_size / .pt, fontface = "plain") +
+      guides(fill = guide_colourbar(barwidth = grid::unit(8, "lines")))
+  }
+)
 ```
 
 ```{r selected_thresholds}
@@ -191,7 +198,10 @@ p_volcano <- ggplot(volcano_df, aes(x = log2FoldChange, y = neg_log10_padj, colo
   )
 
 p_volcano
-save_plot(p_volcano, paste0("task2_volcano_plot_log2FC_", lfc_thresh), width = 7, height = 6)
+save_plot(
+  p_volcano, paste0("task2_volcano_plot_log2FC_", lfc_thresh), width = 7, height = 6,
+  report_tweaks = report_compact_legend   # one-line legend at column width
+)
 ```
 
 ## Minus-Average Plot
@@ -220,7 +230,10 @@ p_ma <- ggplot(ma_df, aes(x = baseMean, y = log2FoldChange, color = status)) +
   )
 
 p_ma
-save_plot(p_ma, paste0("task2_ma_plot_log2FC_", lfc_thresh), width = 7, height = 5)
+save_plot(
+  p_ma, paste0("task2_ma_plot_log2FC_", lfc_thresh), width = 7, height = 5,
+  report_tweaks = report_compact_legend   # one-line legend at column width
+)
 ```
 
 # Variance-Stabilized Data for Downstream Tasks
