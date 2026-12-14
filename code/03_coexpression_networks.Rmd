@@ -826,7 +826,7 @@ plot_communities <- function(g, hub_ids, title_txt, resolution = 1.0,
     )
 }
 
-# Report version: compact legend on one row (two rows, filled row by row, for more than 8 communities)
+# Report version: compact legend (two rows above 8 communities)
 report_comm_legend <- function(p) {
   n_com <- length(ggplot_build(p)$plot$scales$get_scales("colour")$get_limits())
   p + report_compact_legend + guides(colour = guide_legend(nrow = if (n_com > 8) 2 else 1, byrow = TRUE))
@@ -910,11 +910,7 @@ t3_hub_symbols <- sort(unique(na.omit(unname(gene_symbol[all_t3_hubs]))))
 ```
 
 ```{r enrich_large_communities, fig.width=10, fig.height=7.5}
-extract_large_comm_lists <- function(g, condition_prefix, resolution = comm_resolution, min_nodes = min_comm_size) {
-  prefix_map <- c(cancer = "C", normal = "N", c = "C", n = "N")
-  prefix     <- unname(prefix_map[tolower(condition_prefix)])
-  if (is.na(prefix)) prefix <- toupper(condition_prefix)
-
+extract_large_comm_lists <- function(g, prefix, resolution = comm_resolution, min_nodes = min_comm_size) {
   res_obj <- get_comm_object(g, resolution = resolution)
   g_sub   <- res_obj$g
   memb    <- membership(res_obj$comm)

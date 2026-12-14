@@ -144,9 +144,8 @@ network_stats <- function(g) {
   )
 }
 
-# Compare a network against n_random Erdos-Renyi G(n, m) graphs with the same
-# node and edge counts (small-world check and justification for hub analysis).
-# Uses the RNG: call set.seed() beforehand for reproducible random graphs.
+# Compare a network with n_random Erdos-Renyi G(n, m) graphs of the same size
+# (call set.seed() first for reproducible random graphs)
 random_comparison <- function(g, n_random = 10) {
   observed        <- network_stats(g)
   random_networks <- replicate(
@@ -168,9 +167,8 @@ random_comparison <- function(g, n_random = 10) {
 
 # ---- Community detection ---------------------------------------------------
 
-# Louvain clustering with a fixed seed right before the call, so results are
-# reproducible regardless of earlier RNG use. Weighted graphs use E(g)$weight.
-# drop_isolated = TRUE clusters only connected nodes (returns the subgraph too).
+# Seeded Louvain clustering (uses E(g)$weight if present);
+# drop_isolated = TRUE clusters only connected nodes and returns the subgraph
 run_louvain <- function(g, resolution = 1, drop_isolated = FALSE, seed = random_seed) {
   if (drop_isolated) g <- igraph::induced_subgraph(g, igraph::V(g)[igraph::degree(g) > 0])
   weights <- if (igraph::is_weighted(g)) igraph::E(g)$weight else NULL

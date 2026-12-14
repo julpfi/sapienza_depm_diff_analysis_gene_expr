@@ -248,7 +248,7 @@ dim(vst_expr)
 ```
 
 ```{r mean_sd_vst, fig.width=6, fig.height=4}
-# Diagnostic check: gene-wise SD should stay roughly flat across mean expression ranks
+# SD should stay roughly flat across mean expression ranks
 vst_sd_df <- data.frame(
   rank_mean = rank(rowMeans(vst_expr)),
   sd        = apply(vst_expr, 1, sd)

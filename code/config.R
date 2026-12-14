@@ -68,8 +68,7 @@ z_threshold <- 3                      # hard threshold on Fisher |Z|
 
 
 # ---- Color palettes ----------------------------------------------------------
-# Hues are checked for separation under deutan/protan/tritan color-blindness
-# simulation (colorspace); no light yellow-orange, which reads poorly on white.
+# Color-blind friendly hues
 
 # Single-series plots: data marks in `primary`, fitted/trend lines in `accent`
 color_palette <- c(
@@ -139,33 +138,24 @@ if (requireNamespace("ggplot2", quietly = TRUE)) {
   ggplot2::theme_set(theme_project())
 }
 
-# Figure versions to export. Each figure is saved with title in images/ and
-# without title and subtitle in images/no_title/ under the same file name
-# (for the report, where the caption replaces the title). Drop an entry to
-# save only one version.
+# Each figure is saved with title (images/) and without title for the report (images/no_title/)
 figure_versions <- c("title", "no_title")
 
-# Report figures (images/no_title/) are rendered at their printed size, so they
-# are included in LaTeX at 1:1 without scaling and the font size stays as set.
-# Two-column layout: span = "column" -> \columnwidth (figure),
-#                    span = "full"   -> \textwidth   (figure*).
+# Report figures are saved at their printed size (column or full text width)
 report_widths    <- c(column = 3.31, full = 6.85) # inches
 report_font_size <- 9                              # pt, base text size of report figures
 
-# Printed size of a report figure: the given width class, and either an explicit
-# height or the height of the notebook version scaled to keep its aspect ratio
+# Report size: given height, or notebook height scaled to the report width
 report_size <- function(width, height, span, report_height = NULL) {
   span <- match.arg(span, names(report_widths))
   w    <- report_widths[[span]]
   c(width = w, height = if (is.null(report_height)) height * w / width else report_height)
 }
 
-# Font size (pt) of small report text such as legend labels and cell numbers.
-# geom_text() sizes are in mm: size = pt / ggplot2::.pt (7.5 pt -> about 2.6)
+# Small report text in pt (geom_text size = pt / .pt)
 report_small_font_size <- 7.5
 
-# Compact one-line legend for narrow report figures: no legend title (the
-# caption names it), smaller labels and less space between the keys
+# Compact one-line legend for column-width report figures
 report_compact_legend <- ggplot2::theme(
   legend.title       = ggplot2::element_blank(),
   legend.text        = ggplot2::element_text(size = report_small_font_size),
@@ -175,13 +165,11 @@ report_compact_legend <- ggplot2::theme(
   legend.box.spacing = grid::unit(3, "pt")
 )
 
-# Copy of a ggplot where the fixed parameters of all text layers (geom_text,
-# geom_label) are changed, e.g. size or fontface. The layers are cloned, so
-# the original plot (notebook version) stays unchanged.
+# Change fixed parameters (e.g. size) of all text layers on a copy of the plot
 restyle_text_layers <- function(plot, ...) {
   plot$layers <- lapply(plot$layers, function(layer) {
     if (!inherits(layer$geom, c("GeomText", "GeomLabel"))) return(layer)
-    # Shallow copy of the layer environment (a ggproto child would recurse in ggplot2 4.x)
+    # Copy the layer so the original plot stays unchanged
     copy <- rlang::env_clone(layer)
     attributes(copy) <- attributes(layer)
     layer <- copy
@@ -191,16 +179,12 @@ restyle_text_layers <- function(plot, ...) {
   plot
 }
 
-# Report version of a ggplot: no title and subtitle, report font size, then
-# the optional report_tweaks, either a list of ggplot components (added with
-# `+`) or a function that takes and returns the plot
+# Report version: no title, report font size, optional report_tweaks
+# (ggplot components or a function of the plot)
 report_version <- function(plot, report_tweaks = NULL) {
-  # Changing the root text size rescales all theme text (titles, axes,
-  # legends, strips), as these are defined relative to it
   report_theme <- ggplot2::theme(text = ggplot2::element_text(size = report_font_size))
 
-  # On a patchwork, `+` would only change the last panel: `&` applies the
-  # theme to all panels, and the panel titles of combined plots are kept
+  # `&` applies the theme to all panels of a patchwork
   if (inherits(plot, "patchwork")) {
     plot <- plot & report_theme
   } else {
@@ -215,9 +199,7 @@ report_version <- function(plot, report_tweaks = NULL) {
   plot
 }
 
-# Save a ggplot object as vector PDF in images/ (notebook size, with title)
-# and/or images/no_title/ (printed size, see report_version()).
-# report_tweaks changes only the report version (e.g. a compact legend).
+# Save a ggplot as PDF in images/ (notebook) and images/no_title/ (report)
 save_plot <- function(plot, name, width = 7, height = 5,
                       span = "column", report_height = NULL, report_tweaks = NULL) {
   file <- paste0(name, ".pdf")
@@ -237,9 +219,7 @@ save_plot <- function(plot, name, width = 7, height = 5,
   }
 }
 
-# Save a base R / igraph plot as PDF in images/ and/or images/no_title/ (same
-# sizing rules as save_plot). plot_fn takes one argument, show_title
-# (TRUE/FALSE), and draws the plot.
+# Same for base R plots: plot_fn(show_title) draws the plot
 save_base_plot <- function(plot_fn, name, width = 10, height = 4.5,
                            span = "full", report_height = NULL) {
   file <- paste0(name, ".pdf")

@@ -41,11 +41,7 @@ cor_cancer    <- task3_res$cor_cancer
 cor_normal    <- task3_res$cor_normal
 hubs_cancer   <- task3_res$hubs_cancer
 hubs_normal   <- task3_res$hubs_normal
-cent_all      <- if (!is.null(task3_res$cent_all)) {
-  task3_res$cent_all
-} else {
-  read.csv(results_path("task3_centrality.csv"), stringsAsFactors = FALSE)
-}
+cent_all      <- task3_res$cent_all
 cor_method    <- task3_res$cor_method
 cor_threshold <- task3_res$cor_threshold
 
@@ -156,12 +152,6 @@ The log–log plot shows the same picture. The distribution is fairly flat for l
 For the report, we show the degree distributions of the cancer, normal and differential networks side by side. All three panels share the same axes, so the networks can be compared directly. The points are computed with the same function as in the single plots, and each panel has its own linear fit on the log–log scale.
 
 ```{r combined_degree_distribution_plot, fig.width=9, fig.height=3.2}
-if (!exists("g_cancer") || !exists("g_normal")) {
-  task3_res <- readRDS(data_path("task3_networks.rds"))
-  g_cancer  <- task3_res$g_cancer
-  g_normal  <- task3_res$g_normal
-}
-
 network_labels <- c("(a) Cancer", "(b) Normal", "(c) Differential")
 
 degree_dist_all <- dplyr::bind_rows(
@@ -189,16 +179,12 @@ save_plot(
   width = 9, height = 3.2, span = "full", report_height = 2.3
 )
 
-# Check that each panel's fit matches check_scale_free()
-degree_dist_all |>
-  dplyr::group_by(network) |>
-  dplyr::group_modify(~ {
-    fit <- lm(log10(p) ~ log10(k), data = .x)
-    data.frame(gamma_loglog = round(-unname(coef(fit)[2]), 2), r2_loglog = round(summary(fit)$r.squared, 4))
-  }) |>
-  dplyr::ungroup() |>
-  dplyr::mutate(check_scale_free = lapply(list(g_cancer, g_normal, g_diff), check_scale_free) |>
-    sapply(function(x) paste0("gamma = ", x$gamma_loglog, ", R2 = ", x$r2_loglog)))
+# Scale-free check of the three networks (the log-log fit is the line in each panel)
+rbind(
+  cancer       = check_scale_free(g_cancer),
+  normal       = check_scale_free(g_normal),
+  differential = check_scale_free(g_diff)
+)
 ```
 
 ## Comparison with a Random Network
@@ -507,14 +493,13 @@ node_pos <- data.frame(
   stringsAsFactors = FALSE
 )
 
-# Nodes are filled by regulation status; the top hub is marked by size and a thick border
+# Node fill = regulation status
 node_fill_vals <- c(
   "Up-regulated"   = regulation_colors[["Up-regulated"]],
   "Down-regulated" = regulation_colors[["Down-regulated"]]
 )
 
-# Edge table (with layout coordinates) of the subnetwork on `ids`, using the same
-# thresholding rule as build_adjacency() (sign = "abs", "positive" or "negative")
+# Edge table with layout coordinates for the subnetwork on `ids`
 make_sub_edges <- function(mat, ids, cutoff, sign = c("abs", "positive", "negative")) {
   sub_m <- mat[ids, ids, drop = FALSE]
   adj   <- build_adjacency(sub_m, cutoff, sign = sign)
@@ -555,18 +540,17 @@ edges_diff_sub <- dplyr::bind_rows(
     dplyr::mutate(direction = "lower")
 )
 
-# Sizes of the notebook and the report version (report: full text width, ~8 pt text)
+# Sizes of the notebook and the report version
 panel_sizes <- list(
   notebook = list(base = 12, label = 3.2, hub_label = 4.0, node = 4.2, hub_node = 7.2,
                   width = c(0.4, 2.0), expand = 0.15, compact = FALSE),
-  # Compact report version: only the hub edges, smaller margins, legend on top
+  # Report: only the hub edges, smaller margins, legend on top
   report   = list(base = 8, label = report_small_font_size / .pt, hub_label = 8 / .pt,
                   node = 2.4, hub_node = 4.2, width = c(0.3, 1.3), expand = 0.07,
                   compact = TRUE)
 )
 
-# Compact version: one edge legend for all panels (sign of rho in a and b,
-# direction of the change in c)
+# Report version: one edge legend for all three panels
 compact_edge_colors <- c(
   positive = cor_sign_colors[["positive"]],
   negative = cor_sign_colors[["negative"]],
@@ -582,9 +566,7 @@ compact_edge_labels <- c(
   higher   = "Higher in cancer (c)", lower = "Lower in cancer (c)"
 )
 
-# One panel of the subnetwork. type = "state": co-expression edges colored by
-# the sign of rho (width = |rho|); type = "diff": differential edges colored by
-# the direction of the change (width = |Z|). Node fill = regulation in cancer.
+# One panel: "state" = co-expression edges by sign of rho, "diff" = differential edges by direction
 build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
                             show_sign_legend = TRUE) {
   type <- match.arg(type)
@@ -595,12 +577,11 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
       sign        = ifelse(val > 0, "positive", "negative")
     )
 
-  # Room around the nodes so that no label is clipped
   rng_x <- diff(range(node_pos$x))
   rng_y <- diff(range(node_pos$y))
 
   if (sz$compact) {
-    # Only the edges of the hub, all in one edge legend (shown once, in panel c)
+    # Only the edges of the hub
     edge_df <- edge_df %>%
       dplyr::filter(touches_top) %>%
       dplyr::mutate(edge_class = if (type == "state") sign else direction)
@@ -615,7 +596,7 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
       "none"
     }
     p <- p +
-      # show.legend = TRUE: keys also for the edge classes of panels a and b
+      # Show all four edge keys, also those not present in this panel
       geom_segment(aes(colour = edge_class, linetype = edge_class), alpha = 0.85,
                    show.legend = c(colour = TRUE, linetype = TRUE, fill = FALSE)) +
       scale_colour_manual(
@@ -646,7 +627,7 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
       )
   }
 
-  # Hub label below its node: compact = right below without a leader line
+  # Hub label below its node
   hub_nudge <- if (sz$compact) -0.075 * rng_y else -0.13 * rng_y
   hub_seg   <- if (sz$compact) NA else "grey50"
   p +
@@ -664,8 +645,7 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
       values = node_fill_vals, name = "Gene",
       limits = names(node_fill_vals), drop = FALSE
     ) +
-    # One repel layer for all labels, so the hub label (nudged above its node,
-    # bold) and the other labels avoid each other and the nodes
+    # One repel layer, so all labels avoid each other and the nodes
     ggrepel::geom_text_repel(
       data = node_pos,
       aes(x = x, y = y, label = gene_name,
@@ -686,7 +666,6 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
       seed               = random_seed,
       inherit.aes        = FALSE
     ) +
-    # Label size and node clearance (point.size) as given, in ggplot size units
     scale_continuous_identity(aesthetics = c("size", "point.size")) +
     scale_colour_identity(aesthetics = "segment.colour") +
     scale_x_continuous(expand = expansion(mult = sz$expand)) +
@@ -713,12 +692,12 @@ build_sub_panel <- function(edge_df, type = c("state", "diff"), panel_title, sz,
     )
 }
 
-# Three panels with shared node positions; legends in rows below the panels
+# Three panels with shared node positions
 build_3panel <- function(sz) {
   panels <- build_sub_panel(edges_norm_sub, "state", "(a) Normal", sz) |
     build_sub_panel(edges_canc_sub, "state", "(b) Cancer", sz, show_sign_legend = FALSE) |
     build_sub_panel(edges_diff_sub, "diff", "(c) Differential", sz)
-  # Compact version: collected legend in its own row above the panels
+  # Report: legend in its own row above the panels
   layout <- if (sz$compact) {
     patchwork::guide_area() / panels +
       patchwork::plot_layout(guides = "collect", heights = c(0.16, 1))
@@ -727,7 +706,6 @@ build_3panel <- function(sz) {
   }
   layout &
     if (sz$compact) {
-      # Like the other report figures: legend on top, plain titles, compact keys
       theme(
         legend.position    = "top",
         legend.box         = "vertical",
@@ -762,7 +740,7 @@ p_3panel_sub <- build_3panel(panel_sizes$notebook) +
   )
 
 p_3panel_sub
-# The report version is built at its printed size (smaller nodes, labels and text)
+# The report version is built separately at its printed size
 save_plot(
   p_3panel_sub, "task4_top_hub_3panel_subnetwork", width = 15, height = 5.8,
   span = "full", report_height = 2.8,

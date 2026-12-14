@@ -180,10 +180,10 @@ membership_expr <- psn_expr$membership
 
 print_psn_summary(psn_expr, "Expression PSN")
 
-# Reusable 2-panel PSN + reordered similarity heatmap renderer and PDF exporter
+# Plot a PSN and its reordered similarity matrix, and save the figure
 plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
                                 axis_label, pdf_name, scale_max = FALSE,
-                                width = 10, height = 4.5) {
+                                width = 10, height = 4.5, report_height = 2.8) {
   memb_int <- as.integer(membership_vec)
   n_comm   <- max(memb_int)
   pal      <- rep_len(cluster_colors, n_comm)
@@ -201,17 +201,33 @@ plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
   mat_ord  <- mat[ord, ord, drop = FALSE]
   mat_plot <- t(mat_ord[nrow(mat_ord):1, , drop = FALSE])
 
-  # show_title = FALSE drops the panel titles (version for the report)
+  # show_title = FALSE: report version (no titles, 8 pt text, tight margins)
   draw_panels <- function(show_title = TRUE) {
     old_par <- par(no.readonly = TRUE)
     on.exit(par(old_par), add = TRUE)
-    par(mfrow = c(1, 2), mar = c(4, 4, if (show_title) 3 else 1, 1))
 
+    report  <- !show_title
+    cex_txt <- if (report) 8 / report_font_size else 1
+    top     <- if (show_title) 3 else 1.2
+    mar_net <- if (report) c(0.2, 0.2, top, 0.2) else c(2, 1, top, 1)
+    mar_mat <- if (report) c(2.4, 2.4, top, 0.4) else c(4, 4, top, 1)
+
+    # Width of the matrix panel so that the matrix is square
+    par(oma = c(0, 0, 0, 0))
+    din    <- par("din")
+    line_h <- par("csi")
+    side   <- din[2] - sum(mar_mat[c(1, 3)]) * line_h
+    mat_w  <- side + sum(mar_mat[c(2, 4)]) * line_h
+    layout(matrix(1:2, nrow = 1), widths = c(din[1] - mat_w, mat_w))
+
+    # (a) Network, stretched to fill its panel
+    par(mar = mar_net)
     plot(
       g,
       layout             = lay,
+      asp                = 0,
       vertex.color       = pal[memb_int],
-      vertex.size        = 9,
+      vertex.size        = if (report) 7 else 9,
       vertex.label       = seq_len(vcount(g)),
       vertex.label.cex   = 0.7,
       vertex.label.color = "black",
@@ -219,20 +235,33 @@ plot_psn_and_matrix <- function(g, mat, membership_vec, net_title, mat_title,
       edge.color         = grDevices::adjustcolor("grey45", alpha.f = 0.45),
       main               = if (show_title) net_title else NULL
     )
-
-    image(
-      x    = seq_len(ncol(mat_plot)),
-      y    = seq_len(nrow(mat_plot)),
-      z    = mat_plot,
-      col  = heatmap_colors,
-      xlab = axis_label,
-      ylab = axis_label,
-      main = if (show_title) mat_title else NULL
+    mtext("(a)", side = 3, adj = 0, line = 0.15, font = 2, cex = cex_txt)
+    # Community legend (report: top margin, notebook: below the network)
+    legend(
+      if (report) "top" else "bottom", legend = paste0("C", seq_len(n_comm)),
+      pt.bg = pal, pch = 21, horiz = TRUE, bty = "n", cex = cex_txt, pt.cex = 1.2,
+      xpd = NA, inset = if (report) c(0, -0.1) else c(0, -0.08), x.intersp = 0.6
     )
+
+    # (b) Reordered similarity matrix (square)
+    par(mar = mar_mat, mgp = if (report) c(1.4, 0.4, 0) else c(3, 1, 0), tcl = -0.3)
+    image(
+      x        = seq_len(ncol(mat_plot)),
+      y        = seq_len(nrow(mat_plot)),
+      z        = mat_plot,
+      col      = heatmap_colors,
+      xlab     = axis_label,
+      ylab     = axis_label,
+      main     = if (show_title) mat_title else NULL,
+      cex.axis = cex_txt,
+      cex.lab  = cex_txt
+    )
+    mtext("(b)", side = 3, adj = 0, line = 0.15, font = 2, cex = cex_txt)
   }
 
   draw_panels()
-  save_base_plot(draw_panels, pdf_name, width = width, height = height, span = "full")
+  save_base_plot(draw_panels, pdf_name, width = width, height = height, span = "full",
+                 report_height = report_height)
 }
 
 plot_psn_and_matrix(
@@ -261,7 +290,7 @@ anova_res <- do.call(rbind, lapply(all_hub_ids, function(gid) {
   y   <- as.numeric(expr_z[gid, ])
   fit <- stats::aov(y ~ comm_vec)
   sm  <- summary(fit)[[1]]
-  # One mean column per detected community (works for any number of communities)
+  # Mean per community
   means_by_c <- tapply(y, comm_vec, mean, na.rm = TRUE)
   means_df   <- as.data.frame(as.list(round(means_by_c, 3)))
   colnames(means_df) <- paste0("mean_", names(means_by_c))
@@ -318,8 +347,7 @@ p_hub_boxplots
 save_plot(
   p_hub_boxplots, "task5_hub_boxplots", width = 11, height = 5.3,
   span = "full", report_height = 2.4,
-  # Report version: shorter y title (fits the 2.4 in height), readable gene
-  # names, legend on one line at the top
+  # Report version: shorter y title, smaller gene names
   report_tweaks = list(
     labs(y = "VST Expression (z-score)"),
     theme(
