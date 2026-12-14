@@ -570,7 +570,7 @@ print_psn_summary(psn_expr, &quot;Expression PSN&quot;)</code></pre>
 ## Community
 ##  1  2  3 
 ## 15 19 18</code></pre>
-<pre class="r"><code># Reusable 2-panel PSN + reordered similarity heatmap renderer and PDF exporter
+<pre class="r"><code># Plot a PSN and its reordered similarity matrix, and save the figure
 plot_psn_and_matrix &lt;- function(g, mat, membership_vec, net_title, mat_title,
                                 axis_label, pdf_name, scale_max = FALSE,
                                 width = 10, height = 4.5, report_height = 2.8) {
@@ -591,8 +591,7 @@ plot_psn_and_matrix &lt;- function(g, mat, membership_vec, net_title, mat_title,
   mat_ord  &lt;- mat[ord, ord, drop = FALSE]
   mat_plot &lt;- t(mat_ord[nrow(mat_ord):1, , drop = FALSE])
 
-  # show_title = FALSE drops the panel titles (version for the report, drawn
-  # at its printed size with ~8 pt axis text and tight margins)
+  # show_title = FALSE: report version (no titles, 8 pt text, tight margins)
   draw_panels &lt;- function(show_title = TRUE) {
     old_par &lt;- par(no.readonly = TRUE)
     on.exit(par(old_par), add = TRUE)
@@ -603,8 +602,7 @@ plot_psn_and_matrix &lt;- function(g, mat, membership_vec, net_title, mat_title,
     mar_net &lt;- if (report) c(0.2, 0.2, top, 0.2) else c(2, 1, top, 1)
     mar_mat &lt;- if (report) c(2.4, 2.4, top, 0.4) else c(4, 4, top, 1)
 
-    # Split the width so that the matrix plot region is square and the network
-    # panel takes the rest (margins are in lines of text, par(&quot;csi&quot;) inches)
+    # Width of the matrix panel so that the matrix is square
     par(oma = c(0, 0, 0, 0))
     din    &lt;- par(&quot;din&quot;)
     line_h &lt;- par(&quot;csi&quot;)
@@ -612,7 +610,7 @@ plot_psn_and_matrix &lt;- function(g, mat, membership_vec, net_title, mat_title,
     mat_w  &lt;- side + sum(mar_mat[c(2, 4)]) * line_h
     layout(matrix(1:2, nrow = 1), widths = c(din[1] - mat_w, mat_w))
 
-    # (a) Network, stretched to fill its panel (asp = 0)
+    # (a) Network, stretched to fill its panel
     par(mar = mar_net)
     plot(
       g,
@@ -628,8 +626,7 @@ plot_psn_and_matrix &lt;- function(g, mat, membership_vec, net_title, mat_title,
       main               = if (show_title) net_title else NULL
     )
     mtext(&quot;(a)&quot;, side = 3, adj = 0, line = 0.15, font = 2, cex = cex_txt)
-    # Community colors: in the top margin next to the tag (report), below the
-    # network (notebook, where the title takes the top margin)
+    # Community legend (report: top margin, notebook: below the network)
     legend(
       if (report) &quot;top&quot; else &quot;bottom&quot;, legend = paste0(&quot;C&quot;, seq_len(n_comm)),
       pt.bg = pal, pch = 21, horiz = TRUE, bty = &quot;n&quot;, cex = cex_txt, pt.cex = 1.2,
@@ -683,7 +680,7 @@ anova_res &lt;- do.call(rbind, lapply(all_hub_ids, function(gid) {
   y   &lt;- as.numeric(expr_z[gid, ])
   fit &lt;- stats::aov(y ~ comm_vec)
   sm  &lt;- summary(fit)[[1]]
-  # One mean column per detected community (works for any number of communities)
+  # Mean per community
   means_by_c &lt;- tapply(y, comm_vec, mean, na.rm = TRUE)
   means_df   &lt;- as.data.frame(as.list(round(means_by_c, 3)))
   colnames(means_df) &lt;- paste0(&quot;mean_&quot;, names(means_by_c))
@@ -762,8 +759,7 @@ p_hub_boxplots</code></pre>
 <pre class="r"><code>save_plot(
   p_hub_boxplots, &quot;task5_hub_boxplots&quot;, width = 11, height = 5.3,
   span = &quot;full&quot;, report_height = 2.4,
-  # Report version: shorter y title (fits the 2.4 in height), readable gene
-  # names, legend on one line at the top
+  # Report version: shorter y title, smaller gene names
   report_tweaks = list(
     labs(y = &quot;VST Expression (z-score)&quot;),
     theme(

@@ -11,7 +11,7 @@
 
 <meta name="author" content="Julius Pfingsten, Simone Massinelli" />
 
-<meta name="date" content="2026-12-13" />
+<meta name="date" content="2026-12-14" />
 
 <title>03 - Gene Co-expression Networks</title>
 
@@ -352,7 +352,7 @@ display: none;
 
 <h1 class="title toc-ignore">03 - Gene Co-expression Networks</h1>
 <h4 class="author">Julius Pfingsten, Simone Massinelli</h4>
-<h4 class="date">2026-12-13</h4>
+<h4 class="date">2026-12-14</h4>
 
 </div>
 
@@ -1510,7 +1510,7 @@ plot_communities &lt;- function(g, hub_ids, title_txt, resolution = 1.0,
     )
 }
 
-# Report version: compact legend on one row (two rows, filled row by row, for more than 8 communities)
+# Report version: compact legend (two rows above 8 communities)
 report_comm_legend &lt;- function(p) {
   n_com &lt;- length(ggplot_build(p)$plot$scales$get_scales(&quot;colour&quot;)$get_limits())
   p + report_compact_legend + guides(colour = guide_legend(nrow = if (n_com &gt; 8) 2 else 1, byrow = TRUE))
@@ -1621,11 +1621,7 @@ serve as background, and the p-values are adjusted with the
 Benjamini–Hochberg method (adjusted p &lt; 0.05).</p>
 <pre class="r"><code>all_t3_hubs    &lt;- unique(c(names(hubs_cancer), names(hubs_normal)))
 t3_hub_symbols &lt;- sort(unique(na.omit(unname(gene_symbol[all_t3_hubs]))))</code></pre>
-<pre class="r"><code>extract_large_comm_lists &lt;- function(g, condition_prefix, resolution = comm_resolution, min_nodes = min_comm_size) {
-  prefix_map &lt;- c(cancer = &quot;C&quot;, normal = &quot;N&quot;, c = &quot;C&quot;, n = &quot;N&quot;)
-  prefix     &lt;- unname(prefix_map[tolower(condition_prefix)])
-  if (is.na(prefix)) prefix &lt;- toupper(condition_prefix)
-
+<pre class="r"><code>extract_large_comm_lists &lt;- function(g, prefix, resolution = comm_resolution, min_nodes = min_comm_size) {
   res_obj &lt;- get_comm_object(g, resolution = resolution)
   g_sub   &lt;- res_obj$g
   memb    &lt;- membership(res_obj$comm)

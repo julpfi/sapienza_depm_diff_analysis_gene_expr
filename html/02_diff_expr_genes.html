@@ -11,7 +11,7 @@
 
 <meta name="author" content="Julius Pfingsten, Simone Massinelli" />
 
-<meta name="date" content="2026-12-12" />
+<meta name="date" content="2026-12-14" />
 
 <title>02 - Differentially Expressed Genes (DEGs)</title>
 
@@ -353,7 +353,7 @@ display: none;
 <h1 class="title toc-ignore">02 - Differentially Expressed Genes
 (DEGs)</h1>
 <h4 class="author">Julius Pfingsten, Simone Massinelli</h4>
-<h4 class="date">2026-12-12</h4>
+<h4 class="date">2026-12-14</h4>
 
 </div>
 
@@ -627,7 +627,7 @@ vst_expr &lt;- SummarizedExperiment::assay(vsd)   # filtered genes x 104 samples
 
 dim(vst_expr)</code></pre>
 <pre><code>## [1] 25005   104</code></pre>
-<pre class="r"><code># Diagnostic check: gene-wise SD should stay roughly flat across mean expression ranks
+<pre class="r"><code># SD should stay roughly flat across mean expression ranks
 vst_sd_df &lt;- data.frame(
   rank_mean = rank(rowMeans(vst_expr)),
   sd        = apply(vst_expr, 1, sd)
